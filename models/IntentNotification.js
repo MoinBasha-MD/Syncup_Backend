@@ -11,9 +11,11 @@ const intentNotificationSchema = new mongoose.Schema({
     required: true,
     index: true
   },
+  // call/text/emergency/wave/nudge are signals the receiver sees. 'free' is a private
+  // watch ("tell me when their status ends"): only its sender ever sees it.
   intentType: {
     type: String,
-    enum: ['call', 'text', 'emergency'],
+    enum: ['call', 'text', 'emergency', 'wave', 'nudge', 'free'],
     required: true
   },
   status: {
@@ -55,13 +57,15 @@ intentNotificationSchema.methods.isExpired = function() {
   return this.expiresAt && new Date() > this.expiresAt;
 };
 
-// Static method to get active intent for a user pair
-intentNotificationSchema.statics.getActiveIntent = async function(fromUserId, toUserId) {
+// Static method to get active intent for a user pair. A watch has its own slot beside
+// the one signal a sender can have, so watching never replaces (or is replaced by) a wave or call.
+intentNotificationSchema.statics.getActiveIntent = async function(fromUserId, toUserId, watch = false) {
   return this.findOne({
     fromUserId,
     toUserId,
     status: 'pending',
-    expiresAt: { $gt: new Date() }
+    expiresAt: { $gt: new Date() },
+    intentType: watch ? 'free' : { $ne: 'free' }
   }).sort({ createdAt: -1 });
 };
 
@@ -71,7 +75,8 @@ intentNotificationSchema.statics.getPendingIntents = async function(userId) {
   const intents = await this.find({
     toUserId: userId,
     status: 'pending',
-    expiresAt: { $gt: new Date() }
+    expiresAt: { $gt: new Date() },
+    intentType: { $ne: 'free' } // watches are private to the person watching
   }).sort({ createdAt: -1 });
   
   // Manually populate user data using userId field

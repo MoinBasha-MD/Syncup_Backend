@@ -18,6 +18,9 @@ router.get('/sent', intentNotificationController.getSentIntents);
 // Mark all intents as read
 router.post('/mark-all-read', intentNotificationController.markAllAsRead);
 
+// Stop watching someone's status (declared before /:intentId)
+router.delete('/watch/:toUserId', intentNotificationController.cancelWatch);
+
 // Clear specific intent
 router.delete('/:intentId', intentNotificationController.clearIntent);
 

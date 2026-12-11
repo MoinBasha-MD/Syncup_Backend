@@ -174,30 +174,26 @@ class AutoStatusService {
 
             console.log(`✅ [AUTO-STATUS] Updated ${userId}: "${oldStatus}" → "${schedule.status}" (until ${window.endAt.toISOString()})`);
 
-            // Broadcast to friends via socket
+            // Broadcast to friends through the privacy-filtered path — an
+            // io.emit reached every connected client, including people this
+            // user hides their status from. `saved` carries the new
+            // statusChangedAt that clients order updates by.
             try {
-              const io = require('../socketManager').getIO();
-              if (io) {
-                const payload = {
-                  userId: user.userId,
-                  status: user.status,
-                  customStatus: user.customStatus,
-                  mainStatus: user.mainStatus,
-                  mainStartTime: user.mainStartTime,
-                  mainEndTime: user.mainEndTime,
-                  statusUntil: user.statusUntil,
-                  subStatus: null,
-                  timestamp: now,
-                  wasAutoApplied: true
-                };
-                // Broadcast to all connected clients
-                io.emit('status_update', payload);
-
-                // Also emit specific event for this user's contacts
-                io.emit('contact_status_update', payload);
-
-                console.log(`📡 [AUTO-STATUS] Broadcasted status update for ${userId}`);
-              }
+              require('../socketManager').broadcastStatusUpdate(saved, {
+                status: user.status,
+                customStatus: user.customStatus,
+                statusUntil: user.statusUntil,
+                statusLocation: user.statusLocation,
+                mainStatus: user.mainStatus,
+                mainStartTime: user.mainStartTime,
+                mainEndTime: user.mainEndTime,
+                subStatus: null,
+                subDuration: 0,
+                subDurationLabel: '',
+                subStartTime: null,
+                subEndTime: null,
+              });
+              console.log(`📡 [AUTO-STATUS] Broadcasted status update for ${userId}`);
             } catch (socketError) {
               console.error(`❌ [AUTO-STATUS] Socket broadcast error:`, socketError.message);
             }

@@ -3,6 +3,10 @@ const User = require('../models/userModel');
 const IntentNotification = require('../models/IntentNotification');
 const socketManager = require('../socketManager');
 
+const NOTIFY_TYPES = ['call', 'text', 'emergency', 'free'];
+const NOTIFY_LOOKBACK_MS = 10 * 60 * 1000;
+const WORDING_RANK = { emergency: 3, call: 2, text: 1, free: 0 };
+
 /**
  * Service to automatically clear expired sub-statuses
  * Runs every minute to check for expired statuses
@@ -167,48 +171,67 @@ class StatusExpirationService {
     }
   }
 
+  /** True when a status that was running is now gone (ended by hand rather than by its timer). */
+  statusJustEnded(previous, next) {
+    const running = (label) => !!label && !/^(available|no status)$/i.test(String(label).trim());
+    return running(previous) && !running(next);
+  }
+
   /**
    * Notify senders with pending intent notifications for a user whose status
    * just ended that the recipient is now available. Marks those intents expired.
    */
   async notifyPendingIntentSenders(user) {
     try {
+      // Waves and nudges are hellos, not requests to be told; they just lapse on their own.
       const intents = await IntentNotification.find({
         toUserId: user.userId,
         status: 'pending',
-        expiresAt: { $gt: new Date() }
+        // An intent expires at the same moment the status ends and this runs just after, so look back a little.
+        expiresAt: { $gt: new Date(Date.now() - NOTIFY_LOOKBACK_MS) },
+        intentType: { $in: NOTIFY_TYPES }
       });
       if (!intents.length) return;
 
       const fcmService = require('./fcmNotificationService');
       const recipientName = user.name || 'Your contact';
 
+      // One ping per sender, worded by their strongest intent; every intent of theirs is closed.
+      const bySender = new Map();
       for (const intent of intents) {
+        bySender.set(intent.fromUserId, [...(bySender.get(intent.fromUserId) || []), intent]);
+      }
+
+      for (const [senderId, group] of bySender) {
         try {
-          socketManager.broadcastToUser(intent.fromUserId, 'intent:recipient_available', {
+          const lead = group.reduce((best, next) => (WORDING_RANK[next.intentType] > WORDING_RANK[best.intentType] ? next : best));
+          socketManager.broadcastToUser(senderId, 'intent:recipient_available', {
             toUserId: user.userId,
             name: recipientName,
             phoneNumber: user.phoneNumber,
             profileImage: user.profileImage,
-            intentType: intent.intentType
+            intentType: lead.intentType
           });
 
           if (fcmService.isEnabled()) {
-            await fcmService.sendVisibleNotification(intent.fromUserId, {
-              title: 'Available now',
-              body: `${recipientName} is available now`,
+            const watchOnly = lead.intentType === 'free';
+            await fcmService.sendVisibleNotification(senderId, {
+              title: watchOnly ? 'Status ended' : 'Available now',
+              body: watchOnly ? `${recipientName}'s status has ended` : `${recipientName} is available now`,
               data: {
                 type: 'intent_recipient_available',
                 toUserId: String(user.userId),
-                intentType: String(intent.intentType)
+                intentType: String(lead.intentType)
               },
               channelId: 'syncup-general-channel'
             });
           }
 
-          intent.status = 'expired';
-          await intent.save();
-          console.log(`🔔 [STATUS EXPIRATION] Notified ${intent.fromUserId} that ${user.userId} is available`);
+          for (const intent of group) {
+            intent.status = 'expired';
+            await intent.save();
+          }
+          console.log(`🔔 [STATUS EXPIRATION] Notified ${senderId} that ${user.userId}'s status ended`);
         } catch (innerErr) {
           console.error('⚠️ [STATUS EXPIRATION] Failed to notify intent sender:', innerErr.message);
         }

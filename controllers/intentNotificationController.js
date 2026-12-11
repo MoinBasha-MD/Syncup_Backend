@@ -1,6 +1,27 @@
 const IntentNotification = require('../models/IntentNotification');
 const User = require('../models/userModel');
-const { broadcastToUser } = require('../socketManager');
+const socketManager = require('../socketManager');
+
+const INTENT_TYPES = ['call', 'text', 'emergency', 'wave', 'nudge', 'free'];
+// Friendly pings and watches are for friends only (call/text/emergency keep their old rules).
+const FRIEND_ONLY_TYPES = ['wave', 'nudge', 'free'];
+const LOW_PRIORITY_TYPES = ['wave', 'nudge'];
+const SIGNAL_PRIORITY = { emergency: 4, call: 3, text: 2, wave: 1, nudge: 1 };
+const DAY_MS = 24 * 60 * 60 * 1000;
+const REPEAT_COOLDOWN_MS = 60 * 60 * 1000;
+// The expiry sweep runs up to a minute after a status ends, so a watch outlives it a little.
+const WATCH_GRACE_MS = 15 * 60 * 1000;
+const NUDGE_DAILY_LIMIT = 50;
+
+/** Is this person's main status running, and when does it end (null = no end time)? */
+const mainStatusWindow = (user, now = new Date()) => {
+  const label = String(user.mainStatus || user.status || '').trim();
+  if (!label || /^(available|no status)$/i.test(label)) return { active: false, endsAt: null };
+  const raw = user.mainEndTime || user.statusUntil;
+  const endsAt = raw ? new Date(raw) : null;
+  if (endsAt && endsAt <= now) return { active: false, endsAt };
+  return { active: true, endsAt };
+};
 
 /**
  * Send an intent notification to a contact
@@ -12,10 +33,10 @@ exports.sendIntentNotification = async (req, res) => {
     const { toUserId, intentType } = req.body;
 
     // Validate intent type
-    if (!['call', 'text', 'emergency'].includes(intentType)) {
-      return res.status(400).json({ 
-        success: false, 
-        message: 'Invalid intent type. Must be: call, text, or emergency' 
+    if (!INTENT_TYPES.includes(intentType)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid intent type. Must be one of: ${INTENT_TYPES.join(', ')}`
       });
     }
 
@@ -26,22 +47,57 @@ exports.sendIntentNotification = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Cannot contact this user' });
     }
 
+    if (FRIEND_ONLY_TYPES.includes(intentType)) {
+      const Friend = require('../models/Friend');
+      if (!(await Friend.areFriends(fromUserId, toUserId))) {
+        return res.status(403).json({ success: false, message: 'Only friends can do this' });
+      }
+    }
+
     // Check if target user exists and get their status
     const toUser = await User.findOne({ userId: toUserId });
     if (!toUser) {
-      return res.status(404).json({ 
-        success: false, 
-        message: 'Target user not found' 
+      return res.status(404).json({
+        success: false,
+        message: 'Target user not found'
       });
     }
 
-    // Calculate expiry based on user's status end time
-    let expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // Default 24 hours
-    
-    // Check if user has an active status with end time - expire at the earliest
-    // future end among main status, legacy statusUntil, and sub-status
     const now = new Date();
-    const futureEnds = [toUser.mainEndTime, toUser.statusUntil, toUser.subEndTime]
+
+    // A watch is private: nothing is sent to the target; the sender is pinged when their status ends.
+    if (intentType === 'free') {
+      const window = mainStatusWindow(toUser, now);
+      if (!window.active) {
+        return res.json({ success: true, message: 'No status is running', data: { intentType, toUserId, alreadyFree: true } });
+      }
+      const watchExpiry = window.endsAt ? new Date(window.endsAt.getTime() + WATCH_GRACE_MS) : new Date(now.getTime() + DAY_MS);
+      const watch = await IntentNotification.getActiveIntent(fromUserId, toUserId, true);
+      if (watch) {
+        watch.expiresAt = watchExpiry;
+        await watch.save();
+      } else {
+        await new IntentNotification({ fromUserId, toUserId, intentType, status: 'pending', expiresAt: watchExpiry }).save();
+      }
+      return res.json({ success: true, message: 'Watching', data: { intentType, toUserId, watching: true, expiresAt: watchExpiry } });
+    }
+
+    if (intentType === 'nudge') {
+      const sentToday = await IntentNotification.countDocuments({
+        fromUserId, intentType: 'nudge', createdAt: { $gt: new Date(now.getTime() - DAY_MS) }
+      });
+      if (sentToday >= NUDGE_DAILY_LIMIT) {
+        return res.status(429).json({ success: false, message: 'Too many nudges today. Try again tomorrow.' });
+      }
+    }
+
+    // Calculate expiry based on user's status end time
+    let expiresAt = new Date(now.getTime() + DAY_MS); // Default 24 hours
+
+    // Check if user has an active status with end time - expire at the earliest
+    // future end among main status, legacy statusUntil, and sub-status.
+    // A wave or nudge is a hello, not a request for their time, so it keeps the full day.
+    const futureEnds = LOW_PRIORITY_TYPES.includes(intentType) ? [] : [toUser.mainEndTime, toUser.statusUntil, toUser.subEndTime]
       .map(d => d ? new Date(d) : null)
       .filter(d => d && d > now)
       .sort((a, b) => a - b);
@@ -52,7 +108,17 @@ exports.sendIntentNotification = async (req, res) => {
 
     // Check if there's already an active intent from this user to target
     const existingIntent = await IntentNotification.getActiveIntent(fromUserId, toUserId);
-    
+
+    // A wave or nudge never replaces a more serious pending intent, and repeating one within the hour is a no-op.
+    if (existingIntent && LOW_PRIORITY_TYPES.includes(intentType)) {
+      const outranked = (SIGNAL_PRIORITY[existingIntent.intentType] || 0) > SIGNAL_PRIORITY[intentType];
+      const repeated = existingIntent.intentType === intentType &&
+        now.getTime() - new Date(existingIntent.createdAt).getTime() < REPEAT_COOLDOWN_MS;
+      if (outranked || repeated) {
+        return res.json({ success: true, message: 'Already sent', data: { intentType: existingIntent.intentType, toUserId, kept: true } });
+      }
+    }
+
     if (existingIntent) {
       // Update existing intent
       existingIntent.intentType = intentType;
@@ -89,7 +155,7 @@ exports.sendIntentNotification = async (req, res) => {
       timestamp: new Date().toISOString()
     };
 
-    broadcastToUser(toUserId, 'intent:new', broadcastData);
+    socketManager.broadcastToUser(toUserId, 'intent:new', broadcastData);
     console.log(`📡 Broadcasted intent notification to user ${toUserId}`);
 
     res.json({
@@ -191,6 +257,23 @@ exports.markAllAsRead = async (req, res) => {
       message: 'Failed to mark intents as read',
       error: error.message 
     });
+  }
+};
+
+/**
+ * Stop watching someone's status ("tell me when it ends"). Only touches the caller's own watch.
+ * DELETE /api/intent-notifications/watch/:toUserId
+ */
+exports.cancelWatch = async (req, res) => {
+  try {
+    const result = await IntentNotification.updateMany(
+      { fromUserId: req.user.userId, toUserId: req.params.toUserId, intentType: 'free', status: 'pending' },
+      { $set: { status: 'expired', expiresAt: new Date() } }
+    );
+    res.json({ success: true, data: { cancelled: result.modifiedCount || 0 } });
+  } catch (error) {
+    console.error('❌ Error cancelling watch:', error);
+    res.status(500).json({ success: false, message: 'Failed to stop watching', error: error.message });
   }
 };
 
@@ -314,7 +397,8 @@ exports.checkStatusExpiry = async (req, res) => {
         {
           fromUserId: userId,
           toUserId: contactUserId,
-          status: 'pending'
+          status: 'pending',
+          intentType: { $ne: 'free' } // a watch is closed by the notification itself, not by the client
         },
         {
           $set: { 

@@ -286,6 +286,13 @@ const updateUserStatus = async (req, res) => {
     // Use the enhanced socketManager to broadcast the status update
     socketManager.broadcastStatusUpdate(updatedUser, statusData, validatedPrivacySettings);
 
+    // Anyone waiting for this status to end hears about it now, not only when its timer runs out.
+    const expiration = require('../services/statusExpirationService');
+    if (expiration.statusJustEnded(previousStatus, updatedUser.mainStatus || updatedUser.status)) {
+      expiration.notifyPendingIntentSenders(updatedUser).catch(err =>
+        console.error('⚠️ [STATUS] Watcher notification failed:', err.message));
+    }
+
     // ✅ AUTO-SYNC: Update PublicStatusCache if user has enabled public dialer lookup
     try {
       const privacyDoc = await StatusPrivacy.findOne({ userId: updatedUser._id, isDefault: true });
