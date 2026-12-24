@@ -131,11 +131,14 @@ const coarsenPoint = (lng, lat) => {
 /**
  * Buckets a distance into a coarse human label — the people layer never
  * leaks a precise distance either.
- *   <5km -> '< 5 km' · <50 -> '~5 km' steps · <300 -> '~10 km' steps · else round km
+ *   <5km -> '< 5 km' · <10 -> '< 10 km' · <50 -> '~5 km' steps · <300 -> '~10 km' steps · else round km
+ * 5-10 km has no "~": both points are snapped to a ~5 km grid, so two people at one
+ * table can land in neighbouring cells and must not be told they are 5 km apart.
  */
 const distanceLabel = (km) => {
   if (!Number.isFinite(km) || km < 0) return null;
   if (km < 5) return '< 5 km';
+  if (km < 10) return '< 10 km';
   if (km < 50) return `~${Math.round(km / 5) * 5} km`;
   if (km < 300) return `~${Math.round(km / 10) * 10} km`;
   return `${Math.round(km)} km`;

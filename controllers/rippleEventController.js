@@ -126,11 +126,11 @@ const createEvent = asyncHandler(async (req, res) => {
   if (ripple.kind !== 'short' && !manager && !ripple.settings?.ripplersCanPostEvents) {
     throw err(ForbiddenError, 'Only hosts can post in this Ripple', 'POSTING_RESTRICTED');
   }
-  // Contributors may post while active; managers may also post during the
-  // 48h wrapping grace window so wrap-up photos land before the freeze.
-  const canPost = manager
-    ? ['active', 'wrapping'].includes(ripple.lifecycle)
-    : ripple.lifecycle === 'active';
+  // Everyone in the Ripple has the 48h wrapping window for final memories, as the
+  // end message promises; viewers' comments on a Short close when it ends.
+  const canPost =
+    ripple.lifecycle === 'active' ||
+    (ripple.lifecycle === 'wrapping' && (manager || ripple.kind !== 'short'));
   if (!canPost) {
     throw err(BadRequestError, 'This Ripple is closed to new posts', 'RIPPLE_CLOSED');
   }

@@ -42,6 +42,7 @@ class MasterScheduler {
           this.runStatusExpiration().then(() => this.runPrimaryTimeScheduler()),
           this.runLocationSharingCleanup(),
           this.runRippleLifecycle(),
+          this.runLiveSessionCleanup(),
           this.runMeetupExpiry(),
           this.runPartnerWebhookDeliveries(),
           this.runMayaRequestExpiry()
@@ -179,6 +180,16 @@ class MasterScheduler {
       await rippleLifecycleService.runRippleLifecycle();
     } catch (error) {
       console.error('❌ [RIPPLE LIFECYCLE] Error:', error.message);
+    }
+  }
+
+  /** Open Network Live: end broadcasts whose host is gone and refresh the viewer counts. */
+  async runLiveSessionCleanup() {
+    try {
+      const { endDeadLiveSessions } = require('./liveSessionCleanupService');
+      await endDeadLiveSessions();
+    } catch (error) {
+      console.error('❌ [LIVE CLEANUP] Error:', error.message);
     }
   }
 

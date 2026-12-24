@@ -81,7 +81,7 @@ router.post('/send', async (req, res) => {
     res.json({
       success: true,
       message: 'OTP sent successfully to your email',
-      expiresIn: 60, // 1 minute in seconds
+      expiresIn: 600, // 10 minutes in seconds
     });
   } catch (error) {
     console.error('❌ [OTP ROUTES] Error in /send:', error);
@@ -227,7 +227,7 @@ router.post('/resend', async (req, res) => {
     res.json({
       success: true,
       message: 'OTP resent successfully',
-      expiresIn: 60, // 1 minute in seconds
+      expiresIn: 600, // 10 minutes in seconds
     });
   } catch (error) {
     console.error('❌ [OTP ROUTES] Error in /resend:', error);

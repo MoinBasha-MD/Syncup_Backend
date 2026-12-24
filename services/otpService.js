@@ -5,6 +5,8 @@ const { normalizePhoneNumber } = require('../utils/phoneUtils');
 const smsProvider = require('./smsProvider');
 
 const RESET_TOKEN_TTL_MS = 5 * 60 * 1000;
+// A 60-second code expired before slow email delivery arrived; 10 minutes covers typical delays.
+const OTP_TTL_MS = 10 * 60 * 1000;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 class OTPService {
@@ -25,8 +27,8 @@ class OTPService {
       // Check rate limiting
       // ⚠️ RATE LIMIT SETTING - Change this value as needed:
       // PRODUCTION: 3 OTPs per hour (recommended)
-      // TESTING: 20 OTPs per hour (current setting)
-      const MAX_OTP_PER_HOUR = 20; // TODO: Change back to 3 for production
+      // Local testing: set OTP_MAX_PER_HOUR (default 3)
+      const MAX_OTP_PER_HOUR = Number(process.env.OTP_MAX_PER_HOUR) || 3;
       
       const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
       const recentOTPs = await OTP.countDocuments({
@@ -65,7 +67,7 @@ class OTPService {
         identifier,
         otpHash,
         type,
-        expiresAt: new Date(Date.now() + 1 * 60 * 1000), // 1 minute
+        expiresAt: new Date(Date.now() + OTP_TTL_MS), // 10 minutes
         ipAddress,
         userAgent,
       });

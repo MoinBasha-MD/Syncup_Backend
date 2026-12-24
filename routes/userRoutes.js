@@ -68,7 +68,7 @@ router.route('/contacts')
 
 // Public routes
 router.post('/', registerUser);
-router.post('/login', authLimiter, loginUser);
+// Login is served only by /api/auth/login, which has the per-account lockout (this unthrottled copy was removed).
 router.get('/registered', protect, getRegisteredUsers);
 
 // Get user by userId (UUID) via query parameter - must be LAST

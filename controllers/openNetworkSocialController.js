@@ -6,6 +6,8 @@ const OpenChat = require('../models/OpenChat');
 const OpenMessage = require('../models/OpenMessage');
 const Ripple = require('../models/Ripple');
 const Rippler = require('../models/Rippler');
+const RippleEvent = require('../models/RippleEvent');
+const LiveSession = require('../models/LiveSession');
 const User = require('../models/userModel');
 const Block = require('../models/blockModel');
 const {
@@ -16,6 +18,7 @@ const {
 const {
   getViewerContext,
   buildVisibilityFilter,
+  canWatchLive,
 } = require('../services/openNetworkVisibility');
 const {
   coarsenPoint,
@@ -95,6 +98,34 @@ const requireAvailablePeer = async (userId, otherId, userObjectId) => {
     throw err(NotFoundError, 'Person not found', 'PERSON_NOT_FOUND');
   }
   return ctx;
+};
+
+/** Compact person, or a placeholder when they deleted their account (and ON profile) — one gone peer must not break a whole list. */
+const miniOf = (userId, profile, user) =>
+  profile
+    ? toPersonMini(profile, user)
+    : { userId, name: 'Deleted user', avatar: null, headline: '', city: '' };
+
+/**
+ * Members who are not discoverable are left out of People nearby, but they stay
+ * reachable where this viewer can already see them: hosting, inside or commenting
+ * on a Ripple the viewer may open, or live right now.
+ */
+const sharesContext = async (viewerId, targetId, ctx) => {
+  const [inRipples, commentedOn, viewerRipples, live] = await Promise.all([
+    Rippler.distinct('rippleId', { userId: targetId, status: 'approved' }),
+    RippleEvent.distinct('rippleId', { authorId: targetId, status: 'active' }),
+    Rippler.distinct('rippleId', { userId: viewerId, status: { $in: Rippler.VIEWING_STATUSES } }),
+    LiveSession.findOne({ hostUserId: targetId, status: 'live' }).select('hostUserId visibility').lean(),
+  ]);
+  if (live && canWatchLive(live, viewerId, ctx)) return true;
+  return !!(await Ripple.exists({
+    $and: [
+      { $or: [{ hostUserId: targetId }, { _id: { $in: [...inRipples, ...commentedOn] } }] },
+      buildVisibilityFilter(viewerId, ctx, viewerRipples, true),
+      { lifecycle: { $nin: ['draft', 'removed'] } },
+    ],
+  }));
 };
 
 const sanitizeInterests = (input) =>
@@ -380,6 +411,8 @@ const listPeople = asyncHandler(async (req, res) => {
         query,
       },
     },
+    // One area is one snapped distance, so whoever was active last comes first.
+    { $sort: { distMeters: 1, lastActiveAt: -1, _id: 1 } },
     { $limit: windowSize },
   ]);
 
@@ -482,13 +515,13 @@ const getPerson = asyncHandler(async (req, res) => {
   const connected = connection?.status === 'accepted';
   // Syncup friends bypass discoverability and read as connected.
   const isFriend = !isSelf && ctx.friendIds.has(targetId);
-  if (
-    !profile ||
-    !profile.joined ||
-    (!isSelf &&
-      (ctx.blockedIds.has(targetId) ||
-        (!isDiscoverable(profile) && !connected && !isFriend)))
-  ) {
+  if (!profile?.joined || (!isSelf && ctx.blockedIds.has(targetId))) {
+    throw err(NotFoundError, 'Person not found', 'PERSON_NOT_FOUND');
+  }
+  // A pending request opens the profile both ways: it is where you accept it.
+  const reachable =
+    isSelf || connected || isFriend || connection?.status === 'pending' || isDiscoverable(profile);
+  if (!reachable && !(await sharesContext(userId, targetId, ctx))) {
     throw err(NotFoundError, 'Person not found', 'PERSON_NOT_FOUND');
   }
 
@@ -505,16 +538,14 @@ const getPerson = asyncHandler(async (req, res) => {
   ]);
   const sharedRipplesCount = [...myRippleIds].filter((id) => theirRippleIds.has(id)).length;
 
-  const recent = await Ripple.find({
-    $and: [
-      buildVisibilityFilter(userId, ctx),
-      { hostUserId: targetId },
-      { lifecycle: { $in: [...DISCOVERABLE_LIFECYCLES, 'memory'] } },
-    ],
-  })
-    .sort({ createdAt: -1 })
-    .limit(6)
-    .lean();
+  const hostedByThem = [buildVisibilityFilter(userId, ctx), { hostUserId: targetId }];
+  const [recent, activeRippleCount] = await Promise.all([
+    Ripple.find({ $and: [...hostedByThem, { lifecycle: { $in: [...DISCOVERABLE_LIFECYCLES, 'memory'] } }] })
+      .sort({ createdAt: -1 })
+      .limit(6)
+      .lean(),
+    Ripple.countDocuments({ $and: [...hostedByThem, { lifecycle: { $in: DISCOVERABLE_LIFECYCLES } }] }),
+  ]);
   const extras = await hydrateSummaryExtras(recent, userId);
 
   const person = toPersonSummary(profile, user, {
@@ -528,6 +559,7 @@ const getPerson = asyncHandler(async (req, res) => {
         : 'none',
     connectionId: connection ? String(connection._id) : null,
     isFriend,
+    activeRippleCount,
   });
 
   res.status(200).json({
@@ -552,21 +584,6 @@ const getPerson = asyncHandler(async (req, res) => {
 /* ------------------------------------------------------------------ *
  *  Connections                                                       *
  * ------------------------------------------------------------------ */
-
-/** Does this pair share a Ripple (either is host / approved member on one)? */
-const sharesRipple = async (aId, bId) => {
-  const [aIds, bIds] = await Promise.all([
-    Promise.all([
-      Ripple.distinct('_id', { hostUserId: aId }),
-      Rippler.distinct('rippleId', { userId: aId, status: 'approved' }),
-    ]).then(([x, y]) => new Set([...x.map(String), ...y.map(String)])),
-    Promise.all([
-      Ripple.distinct('_id', { hostUserId: bId }),
-      Rippler.distinct('rippleId', { userId: bId, status: 'approved' }),
-    ]).then(([x, y]) => new Set([...x.map(String), ...y.map(String)])),
-  ]);
-  return [...aIds].some((id) => bIds.has(id));
-};
 
 /** Can this viewer see the Ripple? Gates any Ripple reference shown to someone else. */
 const canViewRipple = async (rippleId, ctx, userId) => {
@@ -682,7 +699,7 @@ const createConnection = asyncHandler(async (req, res) => {
   const targetMini = () => toPersonMini(targetProfile, targetUser);
 
   // Syncup friends skip the request flow entirely — implicit accept + chat,
-  // and they bypass the discoverable/sharesRipple gate. No notification: the
+  // and they bypass the discoverable/sharesContext gate. No notification: the
   // pair are already friends, so there is nothing to announce.
   if (ctx.friendIds.has(toUserId)) {
     const friendConn = await ensureFriendConnection(userId, toUserId);
@@ -695,8 +712,8 @@ const createConnection = asyncHandler(async (req, res) => {
     });
   }
 
-  // Non-discoverable members are only reachable through a shared Ripple.
-  if (!isDiscoverable(targetProfile) && !(await sharesRipple(userId, toUserId))) {
+  // Same gate as getPerson, so a profile that opens can also be connected with.
+  if (!isDiscoverable(targetProfile) && !(await sharesContext(userId, toUserId, ctx))) {
     throw err(NotFoundError, 'Person not found', 'PERSON_NOT_FOUND');
   }
 
@@ -858,7 +875,7 @@ const listConnections = asyncHandler(async (req, res) => {
       const otherId = c.requesterId === userId ? c.recipientId : c.requesterId;
       return toConnectionDto(
         c,
-        toPersonMini(profileById[otherId], userById[otherId]),
+        miniOf(otherId, profileById[otherId], userById[otherId]),
         c.contextRippleId ? rippleTitleById[String(c.contextRippleId)] || null : null,
       );
     }),
@@ -873,7 +890,7 @@ const connectionReply = async (conn, viewerId) => {
     OpenNetworkProfile.findOne({ userId: otherId }).lean(),
     User.findOne({ userId: otherId }).select('userId name profileImage').lean(),
   ]);
-  return toConnectionDto(conn, toPersonMini(profile, user));
+  return toConnectionDto(conn, miniOf(otherId, profile, user));
 };
 
 const loadConnection = async (req) => {
@@ -1015,13 +1032,7 @@ const listChats = asyncHandler(async (req, res) => {
     success: true,
     chats: page.map((c) => {
       const otherId = otherParticipant(c, userId);
-      // The peer may have deleted their account (and ON profile) — keep the
-      // chat visible with a placeholder person instead of crashing on
-      // `profile.userId`.
-      const mini = profileById[otherId]
-        ? toPersonMini(profileById[otherId], userById[otherId])
-        : { userId: otherId, name: 'Deleted user', avatar: null, headline: '', city: '' };
-      return toChatSummary(c, mini, {
+      return toChatSummary(c, miniOf(otherId, profileById[otherId], userById[otherId]), {
         userId,
         connected: connectedPairs.has(pairKey(userId, otherId)),
       });
@@ -1068,10 +1079,14 @@ const listMessages = asyncHandler(async (req, res) => {
   if (req.query.before && mongoose.Types.ObjectId.isValid(req.query.before)) {
     q._id = { $lt: req.query.before };
   }
-  const rows = await OpenMessage.find(q).sort({ _id: -1 }).limit(limit + 1).lean();
+  const otherId = otherParticipant(chat, userId);
+  const [rows, otherProfile, otherUser] = await Promise.all([
+    OpenMessage.find(q).sort({ _id: -1 }).limit(limit + 1).lean(),
+    OpenNetworkProfile.findOne({ userId: otherId }).lean(),
+    User.findOne({ userId: otherId }).select('userId name profileImage').lean(),
+  ]);
   const hasMore = rows.length > limit;
   const page = hasMore ? rows.slice(0, limit) : rows;
-  const otherId = otherParticipant(chat, userId);
   const otherReadAt = chat.readAt?.get?.(otherId) || chat.readAt?.[otherId] || null;
 
   res.status(200).json({
@@ -1080,6 +1095,8 @@ const listMessages = asyncHandler(async (req, res) => {
     nextCursor: hasMore ? String(page[page.length - 1]._id) : null,
     otherReadAt: otherReadAt ? new Date(otherReadAt).toISOString() : null,
     muted: !!chat.mutedBy?.includes(userId),
+    // A notification tap carries only the chat id; the screen needs the person to name and encrypt to.
+    other: miniOf(otherId, otherProfile, otherUser),
   });
 });
 

@@ -234,14 +234,14 @@ const midLng = (swLng, neLng) => {
  * Apply the optional `section` param as extra match clauses.
  * Returns extra clauses array (possibly empty).
  */
-const ongoingMembershipIds = async (userId) => {
+const membershipIds = async (userId) => {
   const rows = await Rippler.find({ userId, status: 'approved', role: { $ne: 'follower' } })
     .select('rippleId')
     .lean();
   return rows.map((r) => r.rippleId);
 };
 
-const sectionClauses = async (section, userId, ctx, followingIds = []) => {
+const sectionClauses = async (section, userId, ctx, memberIds = []) => {
   switch (section) {
     case 'live':
       // Shorts are posts, not happenings — they never read as "live".
@@ -259,8 +259,8 @@ const sectionClauses = async (section, userId, ctx, followingIds = []) => {
         .lean();
       return [{ _id: { $in: rows.map((r) => r.rippleId) }, lifecycle: { $in: ['active', 'scheduled'] } }];
     }
-    // Friends' Ripples plus your own — Explore (below) is the
-    // public-only feed.
+    // Friends' Ripples, the ones you joined and your own — Explore (below)
+    // is the public-only feed.
     case 'forYou':
       return [
         { lifecycle: { $in: DISCOVERABLE_LIFECYCLES } },
@@ -268,7 +268,7 @@ const sectionClauses = async (section, userId, ctx, followingIds = []) => {
           $or: [
             { hostUserId: { $in: [...(ctx?.friendIds ?? []), userId] } },
             { visibility: 'page_followers', hostPageId: { $in: [...(ctx?.pageIds ?? [])] } },
-            { _id: { $in: followingIds }, durationMode: 'ongoing', hostPageId: null },
+            { _id: { $in: memberIds }, hostPageId: null },
           ],
         },
       ];
@@ -319,10 +319,10 @@ const getViewport = asyncHandler(async (req, res) => {
   }));
 
   const ctx = await getViewerContext(userId, req.user._id);
-  const followingIds = req.query.section === 'forYou' ? await ongoingMembershipIds(userId) : [];
+  const memberIds = await membershipIds(userId);
   const baseMatch = {
     $and: [
-      buildVisibilityFilter(userId, ctx, followingIds),
+      buildVisibilityFilter(userId, ctx, memberIds),
       { $or: bboxOr },
       ...(req.query.excludePageHosted === '1' ? [{ hostPageId: null, hostIsPage: { $ne: true } }] : []),
     ],
@@ -330,7 +330,7 @@ const getViewport = asyncHandler(async (req, res) => {
 
   const typeList = parseRippleTypes(req.query.types);
 
-  const clauses = await sectionClauses(req.query.section, userId, ctx, followingIds);
+  const clauses = await sectionClauses(req.query.section, userId, ctx, memberIds);
   const match = { $and: [...baseMatch.$and, ...clauses] };
   if (typeList.length) match.$and.push({ type: { $in: typeList } });
 
@@ -691,8 +691,8 @@ const getFeed = asyncHandler(async (req, res) => {
   const typeList = parseRippleTypes(req.query.type);
 
   const ctx = await getViewerContext(userId, req.user._id);
-  const followingIds = section === 'forYou' ? await ongoingMembershipIds(userId) : [];
-  const visibility = buildVisibilityFilter(userId, ctx, followingIds);
+  const memberIds = ['forYou', 'memories'].includes(section) ? await membershipIds(userId) : [];
+  const visibility = buildVisibilityFilter(userId, ctx, memberIds);
 
   const clauses = req.query.excludePageHosted === '1' ? [{ hostPageId: null, hostIsPage: { $ne: true } }] : [];
 
@@ -757,7 +757,7 @@ const getFeed = asyncHandler(async (req, res) => {
       clauses.push({ _id: { $in: rows.map((r) => r.rippleId) }, lifecycle: { $in: ['active', 'scheduled'] } });
       break;
     }
-    // Friends' Ripples plus your own — this used to be the same broad
+    // Friends' Ripples, the ones you joined and your own — this used to be the same broad
     // discoverable set as Explore below, which made the two sections
     // indistinguishable. Own Ripples pass `visibility` via the filter's
     // hostUserId clause, so a 'friends'/'invite' Ripple of yours still shows.
@@ -767,7 +767,7 @@ const getFeed = asyncHandler(async (req, res) => {
         $or: [
           { hostUserId: { $in: [...ctx.friendIds, userId] } },
           { visibility: 'page_followers', hostPageId: { $in: [...(ctx.pageIds ?? [])] } },
-          { _id: { $in: followingIds }, durationMode: 'ongoing', hostPageId: null },
+          { _id: { $in: memberIds }, hostPageId: null },
         ],
       });
       break;

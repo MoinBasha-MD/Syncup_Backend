@@ -64,10 +64,10 @@ const getViewerContext = async (userId, userObjectId = null) => {
 
 /**
  * Mongo filter fragment for "Ripples this viewer is allowed to discover".
- * NOTE: Ripples the viewer is already a Rippler of are added by the caller
- * (requires a Rippler lookup) — not expressible here.
+ * `memberRippleIds` are the Ripples the viewer has joined: without them an
+ * invite-only Ripple disappears from every list once its invite is accepted.
  */
-const buildVisibilityFilter = (viewerUserId, ctx, ongoingMembershipIds = [], includeLocal = false) => ({
+const buildVisibilityFilter = (viewerUserId, ctx, memberRippleIds = [], includeLocal = false) => ({
   $and: [
     {
       $or: [
@@ -79,9 +79,8 @@ const buildVisibilityFilter = (viewerUserId, ctx, ongoingMembershipIds = [], inc
         ] : []),
         { visibility: 'page_followers', hostPageId: { $in: [...(ctx.pageIds ?? [])] } },
         { hostUserId: viewerUserId },
-        ...(ongoingMembershipIds.length ? [{
-          _id: { $in: ongoingMembershipIds },
-          durationMode: 'ongoing',
+        ...(memberRippleIds.length ? [{
+          _id: { $in: memberRippleIds },
           hostPageId: null,
         }] : []),
       ],

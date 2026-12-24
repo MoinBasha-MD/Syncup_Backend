@@ -5,7 +5,11 @@ const otpService = require('../services/otpService');
 const { generateToken } = require('../utils/generateToken');
 const { getAccountBlock } = require('../utils/accountState');
 const { normalizePhoneNumber, isValidPhoneNumber } = require('../utils/phoneUtils');
+const { findAccountByLoginPhone } = require('../utils/accountLookup');
 const LogSanitizer = require('../utils/logSanitizer');
+
+// Checked when no account matches, so unknown numbers and wrong passwords take the same time to answer
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync('syncup-timing-equalizer', 10);
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const GRANT_REGEX = /^[a-f0-9]{64}$/i;
@@ -169,7 +173,7 @@ const registerUser = async (req, res) => {
       });
     }
 
-    const userExistsWithPhone = await User.findOne({ phoneNumber: normalizedPhone });
+    const userExistsWithPhone = await findAccountByLoginPhone(normalizedPhone);
     if (userExistsWithPhone) {
       console.log('❌ [REGISTER] Phone number already exists:', LogSanitizer.maskPhoneNumber(normalizedPhone));
       return res.status(400).json({
@@ -307,6 +311,13 @@ const registerUser = async (req, res) => {
   } catch (error) {
     console.error('❌ [REGISTER] Registration error:', error);
     console.error('❌ [REGISTER] Error stack:', error.stack);
+    // Two requests with the same email or phone can both pass the checks; the unique index rejects the second
+    if (error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: 'An account with this email or phone number already exists'
+      });
+    }
     res.status(500).json({
       success: false,
       message: 'Server error during registration'
@@ -357,11 +368,12 @@ const loginUser = async (req, res) => {
 
     // Check for user with normalized phone number
     console.log('🔍 [AUTH CONTROLLER] Looking up user in database...');
-    const user = await User.findOne({ phoneNumber: normalizedPhone }).select('+password');
+    const user = await findAccountByLoginPhone(phoneNumber, { select: '+password' });
     console.log('👤 [AUTH CONTROLLER] User found:', !!user);
 
     if (!user) {
       console.error('❌ [AUTH CONTROLLER] User not found');
+      await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
       return res.status(401).json({ 
         success: false,
         message: 'Invalid phone number or password' 
@@ -391,6 +403,11 @@ const loginUser = async (req, res) => {
     }
 
     console.log('✅ [AUTH CONTROLLER] Password matches!');
+
+    // Deactivated accounts get a token that protect() rejects, so refuse it here with a clear answer
+    if (user.isActive === false) {
+      return res.status(403).json({ success: false, message: 'Account is deactivated' });
+    }
 
     // Refuse tokens for banned/suspended/deleted accounts
     const accountBlock = getAccountBlock(user);
@@ -470,7 +487,7 @@ const checkUserExists = async (req, res) => {
     // ("+91 98765 43210" and "9876543210" must resolve to the same user).
     const normalizedPhone = normalizePhoneNumber(phoneNumber);
     const user = normalizedPhone
-      ? await User.findOne({ phoneNumber: normalizedPhone }).select('_id')
+      ? await findAccountByLoginPhone(normalizedPhone, { select: '_id' })
       : null;
 
     // Do not disclose name/userId to unauthenticated callers; the app only

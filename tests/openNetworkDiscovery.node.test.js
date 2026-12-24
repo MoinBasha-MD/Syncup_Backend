@@ -101,7 +101,8 @@ test('consented members keep city + activity label in DTOs', () => {
   };
   const s = toPersonSummary(p, { name: 'Ok' });
   assert.equal(s.city, 'Pune');
-  assert.equal(s.activeLabel, 'Active today');
+  assert.equal(s.activeLabel, 'Active now');
+  assert.equal(toPersonSummary({ ...p, lastActiveAt: new Date(Date.now() - 60 * 60 * 1000) }).activeLabel, 'Active today');
 });
 
 test('profileView returns effective settings for a legacy doc', () => {

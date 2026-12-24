@@ -254,7 +254,7 @@ class EmailService {
             <div class="otp-box">
               <p class="otp-label">Your Verification Code</p>
               <div class="otp-code">${otp}</div>
-              <p class="otp-expiry">⏱️ This code will expire in 1 minute</p>
+              <p class="otp-expiry">⏱️ This code will expire in 10 minutes</p>
             </div>
 
             <div class="warning">
@@ -377,7 +377,7 @@ class EmailService {
             <div class="otp-box">
               <p class="otp-label">Your Password Reset Code</p>
               <div class="otp-code">${otp}</div>
-              <p class="otp-expiry">⏱️ This code will expire in 1 minute</p>
+              <p class="otp-expiry">⏱️ This code will expire in 10 minutes</p>
             </div>
 
             <div class="warning">
@@ -650,7 +650,7 @@ class EmailService {
             <div class="otp-box">
               <p class="otp-label">Your Email Verification Code</p>
               <div class="otp-code">${otp}</div>
-              <p class="otp-expiry">⏱️ This code will expire in 1 minute</p>
+              <p class="otp-expiry">⏱️ This code will expire in 10 minutes</p>
             </div>
 
             <div class="info">

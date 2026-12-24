@@ -102,6 +102,16 @@ const deleteRoom = async (room) => {
   }
 };
 
+/** Who is connected to a room now; [] when the room is gone. Throws when LiveKit can't answer. */
+const listParticipantIds = async (room) => {
+  try {
+    return (await getRoomService().listParticipants(room)).map((p) => p.identity);
+  } catch (e) {
+    if (e?.code === 'not_found') return [];
+    throw e;
+  }
+};
+
 /** Removes one participant from a room (host removing someone from a group call). */
 const removeParticipant = async (room, identity) => {
   const svc = getRoomService();
@@ -113,4 +123,4 @@ const removeParticipant = async (room, identity) => {
   }
 };
 
-module.exports = { isConfigured, createToken, createRoom, deleteRoom, removeParticipant };
+module.exports = { isConfigured, createToken, createRoom, deleteRoom, removeParticipant, listParticipantIds };

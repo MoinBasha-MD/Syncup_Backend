@@ -15,12 +15,11 @@ test('Ripple duration defaults to timed and is exposed in summaries', () => {
   assert.ok(new Ripple({ hostUserId: 'host', title: 'Bad', type: 'interest', durationMode: 'invalid' }).validateSync());
 });
 
-test('personal discovery includes approved ongoing memberships without bypassing blocks or moderation', () => {
+test('personal discovery includes every joined Ripple without bypassing blocks or moderation', () => {
   const ctx = { friendIds: new Set(), blockedIds: new Set(['blocked']), pageIds: new Set() };
   const filter = buildVisibilityFilter('viewer', ctx, ['ripple-id']);
   assert.deepEqual(filter.$and[0].$or.at(-1), {
     _id: { $in: ['ripple-id'] },
-    durationMode: 'ongoing',
     hostPageId: null,
   });
   assert.deepEqual(filter.$and[1], { hostUserId: { $nin: ['blocked'] } });
@@ -109,7 +108,7 @@ test('following an ongoing Ripple uses the approval-based join flow', async () =
   assert.equal(calls[0].status, 'requested');
 });
 
-test('personal feed queries approved ongoing memberships with visibility filters', async () => {
+test('personal feed queries approved memberships with visibility filters', async () => {
   const id = '507f1f77bcf86cd799439011';
   let membershipQuery;
   let feedQuery;
@@ -158,8 +157,8 @@ test('personal feed queries approved ongoing memberships with visibility filters
   );
   assert.deepEqual(membershipQuery, { userId: 'viewer', status: 'approved', role: { $ne: 'follower' } });
   assert.deepEqual(feedQuery.$and[0], { hostPageId: null, hostIsPage: { $ne: true } });
-  assert.ok(feedQuery.$and[1].$and[0].$or.some((entry) => entry.durationMode === 'ongoing' && entry._id.$in[0] === id));
-  assert.ok(feedQuery.$and[2].$or.some((entry) => entry.durationMode === 'ongoing' && entry._id.$in[0] === id));
+  assert.ok(feedQuery.$and[1].$and[0].$or.some((entry) => entry._id?.$in[0] === id));
+  assert.ok(feedQuery.$and[2].$or.some((entry) => entry._id?.$in[0] === id));
   assert.equal(res.statusCode, 200);
 });
 

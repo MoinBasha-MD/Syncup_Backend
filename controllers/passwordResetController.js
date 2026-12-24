@@ -1,5 +1,6 @@
 const User = require('../models/userModel');
 const otpService = require('../services/otpService');
+const { findAccountByLoginPhone } = require('../utils/accountLookup');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const RESET_TOKEN_REGEX = /^[a-f0-9]{64}$/i;
@@ -18,6 +19,8 @@ const resetPasswordOTP = async (req, res) => {
   const body = req.body || {};
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
   const { newPassword, resetToken } = body;
+  // Sent by the app: the account reset must be the one login opens with this phone
+  const phoneNumber = typeof body.phoneNumber === 'string' ? body.phoneNumber.trim() : '';
 
   if (
     !EMAIL_REGEX.test(email) ||
@@ -32,11 +35,23 @@ const resetPasswordOTP = async (req, res) => {
   }
 
   try {
-    const user = await User.findOne({
-      email: { $regex: new RegExp(`^${escapeRegex(email)}$`, 'i') },
-    });
+    const user = phoneNumber
+      ? await findAccountByLoginPhone(phoneNumber)
+      : await User.findOne({
+          email: { $regex: new RegExp(`^${escapeRegex(email)}$`, 'i') },
+        });
 
-    if (!user) {
+    if (phoneNumber) {
+      // A phone/email pair that is not one account gets the same answer as a bad code, so the response does
+      // not reveal which phone numbers belong to which emails. The token is not spent.
+      const sameAccount = !!user && String(user.email || '').trim().toLowerCase() === email;
+      if (!sameAccount) {
+        return res.status(403).json({
+          success: false,
+          message: 'Invalid or expired password reset token',
+        });
+      }
+    } else if (!user) {
       return res.status(404).json({
         success: false,
         message: 'User not found with this email address',
@@ -52,6 +67,8 @@ const resetPasswordOTP = async (req, res) => {
     }
 
     user.password = newPassword;
+    // Forgot-password (phone-bound) resets end the sessions that existed before: other devices must sign in again
+    if (phoneNumber) user.tokenVersion = (user.tokenVersion || 0) + 1;
     user.encryptedPassword = undefined;
     user.resetPasswordToken = undefined;
     user.resetPasswordExpire = undefined;

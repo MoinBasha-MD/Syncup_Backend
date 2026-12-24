@@ -69,6 +69,13 @@ const sanitizeMusic = (input) => {
 const lifecycleForPublish = (startAt) =>
   startAt && new Date(startAt).getTime() > Date.now() ? 'scheduled' : 'active';
 
+/** The lifecycle job would end such a Ripple within a minute of it being published. */
+const endPassedError = () => {
+  const err = new BadRequestError('That end time has already passed. Pick a later one.');
+  err.code = 'VALIDATION';
+  return err;
+};
+
 const syncPageRippleVisibility = async (ripple) => {
   if (!ripple.hostPageId) return;
   const page = await Page.findById(ripple.hostPageId).select('isPublic').lean();
@@ -150,12 +157,9 @@ const buildViewerBlock = (ripple, member, userId, extras = {}) => {
     canPostEvent: isShort
       ? ripple.lifecycle === 'active'
       : isParticipant &&
-        (isManager
-          ? // Managers may keep posting through the wrapping window (wrap-up
-            // photos) — same lifecycle rule as createEvent.
-            ['active', 'wrapping'].includes(ripple.lifecycle)
-          : ripple.lifecycle === 'active' &&
-            !!ripple.settings?.ripplersCanPostEvents),
+        // The 48h wrapping window is for final memories — same rule as createEvent.
+        ['active', 'wrapping'].includes(ripple.lifecycle) &&
+        (isManager || !!ripple.settings?.ripplersCanPostEvents),
     canManage: isManager,
     supported: !!extras.supported,
   };
@@ -332,6 +336,7 @@ const createRipple = asyncHandler(async (req, res) => {
     err.code = 'VALIDATION';
     throw err;
   }
+  if (lifecycle !== 'draft' && expiresAt && expiresAt <= new Date()) throw endPassedError();
 
   const media = sanitizeMedia(body.media, MAX_RIPPLE_MEDIA);
   if (kind === 'short' && media.length === 0) {
@@ -566,6 +571,11 @@ const updateRipple = asyncHandler(async (req, res) => {
     err.code = 'VALIDATION';
     throw err;
   }
+  // Not once it has ended: the edit form sends the old end time back with every change.
+  if (
+    'expiresAt' in body && ['active', 'scheduled'].includes(ripple.lifecycle) &&
+    ripple.expiresAt && ripple.expiresAt <= new Date()
+  ) throw endPassedError();
 
   await syncPageRippleVisibility(ripple);
   await ripple.save();

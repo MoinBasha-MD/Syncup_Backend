@@ -11,6 +11,8 @@ const { distanceLabel } = require('../services/openNetworkGeo');
 const pairKey = (a, b) => [String(a), String(b)].sort().join('|');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+// The app refreshes presence every 15 minutes while Open Network is on screen.
+const ACTIVE_NOW_MS = 20 * 60 * 1000;
 
 /**
  * Effective People consent — mirrors OpenNetworkProfile.isDiscoverable.
@@ -22,11 +24,12 @@ const hasDiscoveryConsent = (profile) =>
   profile.settings?.discoverable === true &&
   profile.settings?.discoveryConsent === true;
 
-/** 'Active today' (<24h), 'Active this week' (<7d), else hidden. */
+/** 'Active now' (<20min), 'Active today' (<24h), 'Active this week' (<7d), else hidden. */
 const activeLabel = (lastActiveAt, now = Date.now()) => {
   if (!lastActiveAt) return null;
   const age = now - new Date(lastActiveAt).getTime();
   if (!Number.isFinite(age) || age < 0) return null;
+  if (age < ACTIVE_NOW_MS) return 'Active now';
   if (age < DAY_MS) return 'Active today';
   if (age < 7 * DAY_MS) return 'Active this week';
   return null;

@@ -30,6 +30,8 @@ const liveSessionSchema = new mongoose.Schema(
     status: { type: String, enum: ['live', 'ended'], default: 'live', index: true },
     startedAt: { type: Date, default: Date.now },
     endedAt: { type: Date, default: null },
+    /** When the cleanup job first found the room without its host. */
+    hostMissingSince: { type: Date, default: null },
 
     // Distinct viewers; viewerCount is always derived from this set.
     viewerIds: { type: [String], default: [], select: false },
