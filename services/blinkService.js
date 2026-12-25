@@ -1,43 +1,8 @@
 const Blink = require('../models/blinkModel');
 const User = require('../models/userModel');
 const blinkNotificationService = require('./blinkNotificationService');
-const fs = require('fs');
-const path = require('path');
 
 class BlinkService {
-  // Remove uploaded media/music files from disk so deleted/replaced Blinks do not leak storage
-  deleteBlinkMediaFiles(mediaUrl, musicUrl) {
-    try {
-      const uploadsRoot = path.resolve(__dirname, '..', 'uploads');
-      const deleteFileFromUrl = (url) => {
-        if (!url || typeof url !== 'string') return;
-        let relativePath = url;
-        if (url.startsWith('http://') || url.startsWith('https://')) {
-          try {
-            const parsed = new URL(url);
-            relativePath = parsed.pathname;
-          } catch (e) {
-            return;
-          }
-        }
-        if (!relativePath.startsWith('/uploads/')) return;
-        // Resolve inside uploads and reject traversal (`/uploads/../.env`).
-        const filePath = path.resolve(uploadsRoot, relativePath.slice('/uploads/'.length));
-        if (filePath !== uploadsRoot && !filePath.startsWith(uploadsRoot + path.sep)) return;
-        try {
-          if (fs.lstatSync(filePath).isFile()) {
-            fs.unlinkSync(filePath);
-            console.log('Deleted blink media file:', filePath);
-          }
-        } catch { /* missing file — nothing to delete */ }
-      };
-
-      deleteFileFromUrl(mediaUrl);
-      deleteFileFromUrl(musicUrl);
-    } catch (error) {
-      console.warn('Failed to delete blink media files:', error.message);
-    }
-  }
   // Get active blinks from user’s contacts and own blinks
   async getContactsBlinks(currentUserId, options = {}) {
     const { limit = 50, offset = 0 } = options;
@@ -145,7 +110,7 @@ class BlinkService {
     // Fall back to accepted-friends model
     try {
       const Friend = require('../models/Friend');
-      return await Friend.areFriends(currentUserId, blink.userId);
+      return await Friend.areConnected(currentUserId, blink.userId);
     } catch (error) {
       console.error('Error checking blink authorization:', error);
       return false;
@@ -399,7 +364,7 @@ class BlinkService {
         throw new Error('Blink not found or not authorized');
       }
 
-      this.deleteBlinkMediaFiles(blink.mediaUrl, blink.musicUrl);
+      // shortcut: the uploaded file stays on disk, because nothing records who uploaded it; delete it here once uploads have an owner.
       await Blink.findByIdAndDelete(blinkId);
 
       // Broadcast deletion only to recipients (or all contacts if recipients not set)
@@ -590,7 +555,6 @@ class BlinkService {
       }).select('mediaUrl musicUrl').lean();
 
       for (const blink of expired) {
-        this.deleteBlinkMediaFiles(blink.mediaUrl, blink.musicUrl);
       }
 
       const result = await Blink.cleanupExpiredBlinks();

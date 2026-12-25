@@ -93,7 +93,8 @@ const resolvePlace = async (lng, lat) => {
 /**
  * Server-side projection of lifecycle -> client-facing state. The client
  * stays dumb: it never branches on lifecycle directly.
- *   active/wrapping -> 'live' (unless startAt is still in the future)
+ *   active          -> 'live' (unless startAt is still in the future)
+ *   wrapping        -> 'completed' (over; memories can still be added for 48 h)
  *   scheduled       -> 'upcoming'
  *   memory          -> 'completed'
  *   everything else (draft/cancelled/removed/unknown) -> 'completed'
@@ -103,7 +104,6 @@ const projectState = (ripple) => {
   const now = Date.now();
   switch (ripple.lifecycle) {
     case 'active':
-    case 'wrapping':
       if (ripple.startAt && new Date(ripple.startAt).getTime() > now) return 'upcoming';
       return 'live';
     case 'scheduled':
@@ -161,7 +161,7 @@ const timeWindowClause = (window, now) => {
     case 'now':
       return {
         $or: [
-          { kind: { $ne: 'short' }, lifecycle: { $in: ['active', 'wrapping'] } },
+          { kind: { $ne: 'short' }, lifecycle: 'active' },
           { kind: 'short', createdAt: { $gte: new Date(nowMs - DAY_MS) } },
         ],
       };

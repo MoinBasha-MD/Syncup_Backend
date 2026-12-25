@@ -19,7 +19,7 @@ const locationSettingsSchema = new mongoose.Schema({
   sharingMode: {
     type: String,
     enum: ['all_friends', 'selected_friends', 'off'],
-    default: 'all_friends'
+    default: 'off'
   },
 
   // Selected friends (when mode is 'selected_friends')
@@ -82,25 +82,14 @@ locationSettingsSchema.index({ userId: 1 });
 locationSettingsSchema.index({ 'activeSessions.friendId': 1 });
 locationSettingsSchema.index({ 'activeSessions.expiresAt': 1 });
 
-// Method to check if sharing with a specific friend
+// People with a share that is running right now (database ids). A share always has an end; nothing else shows a position.
+locationSettingsSchema.methods.runningShares = function() {
+  const now = new Date();
+  return this.activeSessions.filter(s => s.isActive && new Date(s.expiresAt) > now).map(s => s.friendId.toString());
+};
+
 locationSettingsSchema.methods.isSharingWith = function(friendId) {
-  // Check if there's an active session with this friend
-  const session = this.activeSessions.find(s => 
-    s.friendId.toString() === friendId.toString() && 
-    s.isActive && 
-    new Date(s.expiresAt) > new Date()
-  );
-  
-  if (session) return true;
-  
-  // Check sharing mode
-  if (this.sharingMode === 'off') return false;
-  if (this.sharingMode === 'all_friends') return true;
-  if (this.sharingMode === 'selected_friends') {
-    return this.selectedFriends.some(id => id.toString() === friendId.toString());
-  }
-  
-  return false;
+  return this.runningShares().includes(friendId.toString());
 };
 
 // Method to start sharing session (WhatsApp-style)

@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { protect } = require('../middleware/authMiddleware');
+const { perPerson } = require('../middleware/rateLimiter');
 const OpenNetworkProfile = require('../models/OpenNetworkProfile');
 const {
   createRipple,
@@ -95,7 +96,7 @@ router.post('/:id/cancel', cancelRipple);     // draft/scheduled/active -> cance
 // Participation — the people inside a Ripple are Ripplers. Shorts have no
 // membership: Support (a like-style counter) is their only join-adjacent act.
 router.post('/:id/support', toggleSupport);
-router.post('/:id/join', joinRipple);
+router.post('/:id/join', perPerson(40, 60, 'You joined a lot of Ripples just now. Try again in a while.'), joinRipple);
 router.post('/:id/leave', leaveRipple);
 router.post('/:id/follow', followRipple);
 router.post('/:id/unfollow', unfollowRipple);
@@ -116,7 +117,7 @@ router.get('/:id/invite-candidates', getInviteCandidates);
 router.post('/:id/invite/decline', declineInvite);
 
 // Contribution timeline — the posts inside a Ripple
-router.post('/:id/events', createEvent);
+router.post('/:id/events', perPerson(60, 10, 'You are posting very fast. Wait a few minutes.'), createEvent);
 router.get('/:id/events', listEvents);
 router.delete('/:id/events/:eventId', deleteEvent);
 router.post('/:id/events/:eventId/react', reactToEvent);

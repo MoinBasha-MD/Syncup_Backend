@@ -95,6 +95,9 @@ const authLimiter = createRateLimiter(
   'Too many login attempts, please try again after 15 minutes'
 );
 
+// Texts to phones cost money and annoy their owners: 10 an hour from one network address
+const smsLimiter = createRateLimiter(60 * 60 * 1000, 10, 'Too many codes requested, please try again later');
+
 // User data endpoints rate limiter - 300 requests per 5 minutes
 const userDataLimiter = createRateLimiter(
   5 * 60 * 1000, // 5 minutes
@@ -308,6 +311,7 @@ module.exports = {
   uploadLimiter,
   pulseLimiter,
   authLimiter,
+  smsLimiter,
   userDataLimiter,
   contactLimiter,
   statusLimiter,

@@ -14,6 +14,7 @@
 const express = require('express');
 const mongoose = require('mongoose');
 const Ripple = require('../models/Ripple');
+const { areaOf } = require('../utils/rippleDto');
 const { resolveUploadPath } = require('../utils/safeUploadPath');
 const { serveEncryptedFile } = require('../middleware/fileEncryptionMiddleware');
 
@@ -99,12 +100,12 @@ const PAGE_CSS = `
   }
   .cover { width: 100%; aspect-ratio: 16/10; object-fit: cover; display: block; background: #EDE9FE; }
   .body { padding: 24px; }
-  .eyebrow { font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: #8B5CF6; margin-bottom: 8px; }
+  .eyebrow { font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: #6B1E2E; margin-bottom: 8px; }
   h1 { font-size: 22px; line-height: 1.25; margin-bottom: 6px; }
   .place { font-size: 14px; color: #6B6685; margin-bottom: 20px; }
   .cta {
     display: block; text-align: center; text-decoration: none;
-    background: linear-gradient(135deg, #8B5CF6, #6D28D9); color: #FFFFFF;
+    background: linear-gradient(135deg, #6B1E2E, #6D28D9); color: #FFFFFF;
     font-weight: 600; font-size: 16px; padding: 14px 20px; border-radius: 999px;
   }
   .sub { font-size: 12px; color: #9B96B8; text-align: center; margin-top: 14px; }
@@ -131,7 +132,7 @@ const genericPage = (id) => `<!DOCTYPE html>
 const ripplePage = (req, ripple) => {
   const id = String(ripple._id);
   const title = ripple.title || 'Ripple';
-  const place = ripple.place?.label || 'Open Network';
+  const place = areaOf(ripple.place) || 'Open Network'; // this page is public
   const description = `${place} · on Syncup Open Network`;
   // The cover must be fetchable WITHOUT media-auth — /uploads is gated by
   // requireMediaAccess. Route it through /r/:id/cover, which serves the file

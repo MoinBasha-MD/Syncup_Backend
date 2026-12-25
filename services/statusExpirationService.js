@@ -39,13 +39,7 @@ class StatusExpirationService {
       let mainStatusCleared = 0;
 
       for (let user of usersWithExpiredMainStatus) {
-        const oldMainStatus = user.mainStatus;
-
-        console.log(`🔍 [STATUS EXPIRATION] User ${user.name} (${user.phoneNumber}):`);
-        console.log(`   - Old main status: "${oldMainStatus}"`);
-        console.log(`   - Main end time: ${user.mainEndTime}`);
-        console.log(`   - Current time: ${now}`);
-
+        const together = user.statusTogether || [];
         // Clear main status fields
         user = await User.findOneAndUpdate(
           { _id: user._id, mainEndTime: user.mainEndTime || null, statusUntil: user.statusUntil || null, statusChangedAt: user.statusChangedAt || null },
@@ -56,40 +50,14 @@ class StatusExpirationService {
             subStatus: null, subDuration: 0, subDurationLabel: '',
             subStartTime: null, subEndTime: null,
             statusLocation: { placeName: '', coordinates: {}, address: '', shareWithContacts: false, timestamp: now },
-            statusChangedAt: now,
+            statusDoor: null, statusTogether: [], statusChangedAt: now,
           } },
           { new: true }
         );
         if (!user) continue;
+        if (together.length) await User.updateMany({ userId: { $in: together } }, { $pull: { statusTogether: user.userId } });
 
-        console.log(`✅ [STATUS EXPIRATION] Cleared main status for ${user.name}: "${oldMainStatus}" → "Available"`);
-
-        // Broadcast the status update to friends
-        const statusData = {
-          userId: user._id.toString(),
-          phoneNumber: user.phoneNumber,
-          name: user.name,
-          status: 'Available', // Cleared!
-          customStatus: '',
-          statusUntil: null,
-          statusLocation: user.statusLocation,
-          mainStatus: 'Available', // Cleared!
-          mainDuration: 0,
-          mainDurationLabel: '',
-          mainStartTime: null,
-          mainEndTime: null,
-          subStatus: user.subStatus, // Main expiry also clears any sub-status
-          subDuration: user.subDuration,
-          subDurationLabel: user.subDurationLabel,
-          subStartTime: user.subStartTime,
-          subEndTime: user.subEndTime,
-          isOnline: user.isOnline,
-          lastSeen: user.lastSeen,
-          timestamp: now
-        };
-
-        console.log(`📡 [STATUS EXPIRATION] Broadcasting cleared main status for ${user.name}`);
-        socketManager.broadcastStatusUpdate(user, statusData);
+        socketManager.broadcastStatusUpdate(user);
 
         // Notify senders who left a pending intent for this user that they are now available
         this.notifyPendingIntentSenders(user).catch(err =>
@@ -109,13 +77,6 @@ class StatusExpirationService {
       let subStatusCleared = 0;
 
       for (let user of usersWithExpiredSubStatus) {
-        const oldSubStatus = user.subStatus;
-
-        console.log(`🔍 [STATUS EXPIRATION] User ${user.name} (${user.phoneNumber}):`);
-        console.log(`   - Old sub-status: "${oldSubStatus}"`);
-        console.log(`   - Sub end time: ${user.subEndTime}`);
-        console.log(`   - Current time: ${now}`);
-
         // Clear sub-status fields
         user = await User.findOneAndUpdate(
           { _id: user._id, subEndTime: user.subEndTime, statusChangedAt: user.statusChangedAt || null },
@@ -127,33 +88,7 @@ class StatusExpirationService {
         );
         if (!user) continue;
 
-        console.log(`✅ [STATUS EXPIRATION] Cleared sub-status for ${user.name}: "${oldSubStatus}"`);
-
-        // Broadcast the status update to friends
-        const statusData = {
-          userId: user._id.toString(),
-          phoneNumber: user.phoneNumber,
-          name: user.name,
-          status: user.status,
-          customStatus: user.customStatus,
-          statusUntil: user.statusUntil,
-          mainStatus: user.mainStatus,
-          mainDuration: user.mainDuration,
-          mainDurationLabel: user.mainDurationLabel,
-          mainStartTime: user.mainStartTime,
-          mainEndTime: user.mainEndTime,
-          subStatus: null, // Cleared!
-          subDuration: 0,
-          subDurationLabel: '',
-          subStartTime: null,
-          subEndTime: null,
-          isOnline: user.isOnline,
-          lastSeen: user.lastSeen,
-          timestamp: now
-        };
-
-        console.log(`📡 [STATUS EXPIRATION] Broadcasting cleared sub-status for ${user.name}`);
-        socketManager.broadcastStatusUpdate(user, statusData);
+        socketManager.broadcastStatusUpdate(user);
 
         subStatusCleared++;
       }
@@ -186,7 +121,9 @@ class StatusExpirationService {
       // Waves and nudges are hellos, not requests to be told; they just lapse on their own.
       const intents = await IntentNotification.find({
         toUserId: user.userId,
-        status: 'pending',
+        // Reading a request does not answer it: whoever still waits is told. A knock that got its answer is done.
+        status: { $in: ['pending', 'acknowledged'] },
+        reply: null,
         // An intent expires at the same moment the status ends and this runs just after, so look back a little.
         expiresAt: { $gt: new Date(Date.now() - NOTIFY_LOOKBACK_MS) },
         intentType: { $in: NOTIFY_TYPES }

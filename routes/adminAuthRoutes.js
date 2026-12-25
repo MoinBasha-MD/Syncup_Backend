@@ -196,6 +196,11 @@ router.post('/login', async (req, res) => {
       return res.status(403).json({ message: 'Account is deactivated. Contact super admin.' });
     }
 
+    // This older sign-in has no second step, so an account that turned one on can't use it.
+    if (admin.totp?.enabled) {
+      return res.status(403).json({ message: 'This account uses two-step sign-in. Use the new admin console.', code: 'TWO_STEP_REQUIRED' });
+    }
+
     // Reset login attempts on successful login
     if (admin.loginAttempts > 0) {
       await admin.resetLoginAttempts();

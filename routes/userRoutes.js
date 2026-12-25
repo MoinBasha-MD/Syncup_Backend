@@ -5,7 +5,6 @@ const {
   loginUser, 
   getUserProfile,
   updateUserProfile,
-  updateUserStatus,
   getRegisteredUsers,
   getUserByUserId,
   getUserContacts,
@@ -20,15 +19,12 @@ const {
   getUserByUsername,
   deleteMyAccount
 } = require('../controllers/userController');
+const { reportUser, muteUser, unmuteUser } = require('../controllers/userSafetyController');
 const {
   getConnectionStats,
   getRecentConnections,
   getMutualConnections
 } = require('../controllers/connectionStatsController');
-const {
-  syncAllProfileImages,
-  getSyncStatus
-} = require('../controllers/syncProfileImagesController');
 const { protect } = require('../middleware/authMiddleware');
 const { authLimiter } = require('../middleware/securityMiddleware');
 const { sensitiveVerifyLimiter } = require('../middleware/rateLimiter');
@@ -58,9 +54,10 @@ router.route('/profile')
   .get(protect, getUserProfile)
   .put(protect, reauthLimiter, updateUserProfileWithDiscovery);
 
-// Status routes - DEPRECATED: Use /api/status-management instead
-// router.route('/status')
-//   .put(protect, updateUserStatus);
+// Safety: report a person, or stop their alerts
+router.post('/report', protect, reportUser);
+router.post('/mute/:userId', protect, muteUser);
+router.post('/unmute/:userId', protect, unmuteUser);
 
 // Contacts routes
 router.route('/contacts')
@@ -175,9 +172,5 @@ router.route('/verify-email')
   });
 
 router.post('/reset-password-otp', authLimiter, resetPasswordOTP);
-
-// Profile image sync routes
-router.post('/sync-profile-images', protect, syncAllProfileImages);
-router.get('/sync-status', protect, getSyncStatus);
 
 module.exports = router;

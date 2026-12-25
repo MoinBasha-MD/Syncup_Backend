@@ -105,14 +105,7 @@ const updateUserStatus = async (req, res) => {
       // Broadcast to the user's contacts
       try {
         console.log('📡 [ADMIN] Calling broadcastStatusUpdate for user:', user.userId);
-        await broadcastStatusUpdate(user, {
-          status: status,
-          customStatus: customStatus || '',
-          statusUntil: statusUntil,
-          mainStatus: status
-        }, {
-          visibility: 'all_contacts'
-        });
+        await broadcastStatusUpdate(user);
         console.log('✅ [ADMIN] broadcastStatusUpdate completed successfully');
       } catch (broadcastError) {
         console.error('⚠️ [ADMIN] Failed to broadcast status update:', broadcastError);
@@ -298,14 +291,7 @@ const bulkUpdateUserStatus = async (req, res) => {
       
       users.forEach(user => {
         try {
-          broadcastStatusUpdate(user, {
-            status: status,
-            customStatus: customStatus || '',
-            statusUntil: statusUntil,
-            mainStatus: status
-          }, {
-            visibility: 'all_contacts'
-          });
+          broadcastStatusUpdate(user);
         } catch (error) {
           console.error('⚠️ [ADMIN] Failed to broadcast for user:', user.userId);
         }

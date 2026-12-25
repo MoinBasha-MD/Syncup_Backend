@@ -145,6 +145,8 @@ const callSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  /** People who took this call off their own list. */
+  hiddenFor: { type: [String], default: [] },
   createdAt: {
     type: Date,
     default: Date.now,

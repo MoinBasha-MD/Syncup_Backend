@@ -1,6 +1,8 @@
 const Message = require('../models/Message');
+const StatusPrivacy = require('../models/statusPrivacyModel');
 const User = require('../models/userModel');
 const Block = require('../models/blockModel');
+const { mayWrite } = require('../services/whoMayWrite');
 const Friend = require('../models/Friend');
 const friendService = require('../services/friendService');
 const ChatMute = require('../models/ChatMute');
@@ -11,6 +13,13 @@ const enhancedNotificationService = require('../services/enhancedNotificationSer
 const LogSanitizer = require('../utils/logSanitizer');
 
 // Send a message
+/** The person only takes messages from friends and contacts. The app explains it by this code. */
+const notTaking = (res) => res.status(403).json({
+  success: false,
+  message: 'This person only takes messages from friends and contacts',
+  code: 'NOT_TAKING_MESSAGES',
+});
+
 const sendMessage = async (req, res) => {
   try {
     const { 
@@ -143,9 +152,6 @@ const sendMessage = async (req, res) => {
     if (req.broadcastSend) {
       const existing = await Message.findOne({ senderId, broadcastRequestId });
       if (existing) return replayBroadcast(res, existing, receiverId, messageType);
-      if (!(await Friend.areFriends(senderId, receiverId))) {
-        return res.status(403).json({ success: false, message: 'Recipient is unavailable' });
-      }
     }
 
     // Check if users have blocked each other
@@ -167,7 +173,7 @@ const sendMessage = async (req, res) => {
     const receiver = await User.findOne({
       userId: receiverId,
       ...(req.broadcastSend ? { 'accountStatus.state': { $nin: ['suspended', 'banned', 'deleted'] } } : {}),
-    }).select('_id userId name phoneNumber').lean();
+    }).select('_id userId name phoneNumber openToMessages').lean();
     if (!receiver) {
       console.log('❌ Receiver not found in database');
       return res.status(404).json({
@@ -175,6 +181,7 @@ const sendMessage = async (req, res) => {
         message: 'Receiver not found'
       });
     }
+    if (!(await mayWrite(senderId, receiver))) return notTaking(res);
 
     // Create new message
     const messageData = isE2eeV2(e2ee) ? {
@@ -186,6 +193,7 @@ const sendMessage = async (req, res) => {
       messageType,
       timestamp: new Date(),
       status: 'sent',
+      ...(replyTo ? { replyTo } : {}), // only which message, never its text
       e2ee: { v: 2, envelope: e2ee.envelope }
     } : {
       senderId,
@@ -401,6 +409,24 @@ const broadcastCapability = async (req, res) => {
     return res.status(ready ? 200 : 503).json({ success: ready });
   } catch {
     return res.status(503).json({ success: false });
+  }
+};
+
+/**
+ * Somebody found by their exact username, to write to them. A name nobody has, a blocked person and somebody who only
+ * takes messages from contacts all get the same answer, so this cannot be used to find out who is on Syncup.
+ */
+const findWritable = async (req, res) => {
+  try {
+    const me = req.user.userId;
+    const username = String(req.params.username || '').trim().replace(/^@/, '').toLowerCase();
+    const person = username && await User.findOne({ username, 'accountStatus.state': { $nin: ['suspended', 'banned', 'deleted'] } })
+      .select('userId name username profileImage openToMessages').lean();
+    const fine = person && person.userId !== me && !(await Block.isMutuallyBlocked(me, person.userId)).anyBlocked && await mayWrite(me, person);
+    if (!fine) return res.status(404).json({ success: false, message: 'Nobody with this username takes your messages', code: 'NOT_REACHABLE' });
+    return res.json({ success: true, data: { friendUserId: person.userId, name: person.name, username: person.username, profileImage: person.profileImage } });
+  } catch {
+    return res.status(503).json({ success: false, message: 'Unable to look this up right now', code: 'LOOKUP_FAILED' });
   }
 };
 
@@ -1039,13 +1065,14 @@ const sendReply = async (req, res) => {
     }
 
     // Find receiver
-    const receiver = await User.findOne({ userId: receiverId }).select('_id userId name');
+    const receiver = await User.findOne({ userId: receiverId }).select('_id userId name openToMessages');
     if (!receiver) {
       return res.status(404).json({
         success: false,
         message: 'Receiver not found'
       });
     }
+    if (!(await mayWrite(senderId, receiver))) return notTaking(res);
 
     // Same block rule as sendMessage — a reply must not bypass a block.
     const replyBlockStatus = await Block.isMutuallyBlocked(senderId, receiverId);
@@ -1412,6 +1439,8 @@ const sendVoiceMessage = async (req, res) => {
         message: 'Cannot send voice message to this user'
       });
     }
+    const voiceReceiver = await User.findOne({ userId: receiverId }).select('userId openToMessages').lean();
+    if (voiceReceiver && !(await mayWrite(senderId, voiceReceiver))) return notTaking(res);
 
     // Create voice message
     const messageData = isE2eeV2(e2ee) ? {
@@ -1495,6 +1524,9 @@ const sendVoiceMessage = async (req, res) => {
           console.log('✅ Voice delivery confirmation sent to sender:', senderId);
         }
       }
+      // Same alert as a text message, so a closed app hears about it too.
+      enhancedNotificationService.sendChatMessageNotification(senderId, receiverId, savedMessage)
+        .catch(error => console.error('❌ [VOICE MESSAGE] Notification failed:', error.message));
     } catch (broadcastError) {
       console.error('❌ [VOICE MESSAGE] Broadcast error:', broadcastError);
     }
@@ -1902,9 +1934,14 @@ const getConversations = async (req, res) => {
     ]).allowDiskUse(true); // the sort above can exceed the 100MB in-memory limit for long histories
 
     const users = await User.find({ userId: { $in: rows.map((row) => row._id) } })
-      .select('userId name username phoneNumber email profileImage status customStatus isOnline lastSeen')
+      .select('userId name username phoneNumber profileImage status customStatus statusUntil mainStatus mainEndTime subStatus subEndTime isOnline lastSeen')
       .lean();
-    const usersById = new Map(users.map((user) => [user.userId, user]));
+    const [visible, savedRows] = await Promise.all([
+      StatusPrivacy.projectStatusesForViewer(users, req.user._id),
+      Friend.find({ userId, friendUserId: { $in: users.map((user) => user.userId) }, isDeviceContact: true, isDeleted: false }).select('friendUserId').lean(),
+    ]);
+    const saved = new Set(savedRows.map((row) => row.friendUserId));
+    const usersById = new Map(visible.map((user) => [user.userId, user]));
     const conversations = rows
       .map((row) => {
         const user = usersById.get(row._id);
@@ -1935,8 +1972,8 @@ const getConversations = async (req, res) => {
           userId: user.userId,
           name: user.name,
           username: user.username,
-          phoneNumber: user.phoneNumber,
-          email: user.email,
+          phoneNumber: saved.has(user.userId) ? user.phoneNumber : null,
+          email: null,
           profileImage: user.profileImage,
           status: user.customStatus || user.status,
           isOnline: user.isOnline,
@@ -1973,7 +2010,7 @@ const setChatMute = async (req, res) => {
       try {
         await ChatMute.updateOne(
           { userId: currentUserId, mutedUserId: contactId },
-          { $setOnInsert: { userId: currentUserId, mutedUserId: contactId, createdAt: new Date() } },
+          { $set: { expiresAt: null }, $setOnInsert: { userId: currentUserId, mutedUserId: contactId, createdAt: new Date() } },
           { upsert: true },
         );
       } catch (error) {
@@ -2006,6 +2043,7 @@ module.exports = {
   sendBroadcastMessage,
   broadcastCapability,
   broadcastRecipients,
+  findWritable,
   sendMessage,
   getConversations,
   getChatHistory,

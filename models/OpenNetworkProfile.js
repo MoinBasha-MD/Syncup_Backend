@@ -112,6 +112,17 @@ const openNetworkProfileSchema = new mongoose.Schema(
       updatedAt: { type: Date, default: null },
     },
     lastActiveAt: { type: Date, default: null },
+    /**
+     * "Around now": open to something for the next hour or so. Gone by itself at `until`.
+     * `yesTo` holds whom this member said yes to meanwhile. It is never shown to anyone; only a yes from both
+     * sides connects two people.
+     */
+    around: {
+      openTo: { type: String, enum: [...OPEN_TO, null], default: null },
+      note: { type: String, default: '', maxlength: 60 },
+      until: { type: Date, default: null },
+      yesTo: { type: [String], default: [] },
+    },
     /** Throttle for "new Ripple near you" pushes — at most one per 6h. */
     lastNearbyNotifiedAt: { type: Date, default: null },
   },
@@ -121,6 +132,8 @@ const openNetworkProfileSchema = new mongoose.Schema(
 // A profile with no coords must store NO point subdoc — mirrors the
 // Ripple.location pre-save (see that comment for the index failure mode) —
 // and the flat lng/lat fields must stay in lockstep with it.
+openNetworkProfileSchema.index({ 'around.until': 1 }, { partialFilterExpression: { 'around.until': { $type: 'date' } } });
+
 openNetworkProfileSchema.pre('save', function (next) {
   const coords = this.home?.point?.coordinates;
   if (Array.isArray(coords) && coords.length === 2 && coords.every(Number.isFinite)) {

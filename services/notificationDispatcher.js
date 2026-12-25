@@ -23,8 +23,8 @@ const getSocketManager = () => require('../socketManager');
 /** Accent colour per category — Android tray tint, mirrored by the banner. */
 const CATEGORY_COLORS = {
   message: '#06B6D4',
-  social: '#8B5CF6',
-  ripple: '#8B5CF6',
+  social: '#6B1E2E',
+  ripple: '#6B1E2E',
   live: '#EF4444',
   system: '#F59E0B',
 };

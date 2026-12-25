@@ -616,17 +616,6 @@ class StoryService {
         console.error('❌ Error getting friends from Friend model:', friendModelError);
       }
       
-      // If contacts array is provided from frontend, use it as fallback but only for actual friends
-      if (contactsArray && Array.isArray(contactsArray) && contactsArray.length > 0) {
-        console.log('⚠️ Friend model failed, using contacts array as fallback (privacy may be compromised)');
-        const contactIds = contactsArray
-          .filter(contact => contact && (contact.userId || contact.id))
-          .map(contact => contact.userId || contact.id);
-        
-        console.log('📋 Using provided contacts array as fallback:', contactIds.length, 'contacts');
-        return contactIds;
-      }
-      
       // No contacts found - return empty array
       console.log('📋 No contacts/friends found - returning empty array');
       return [];

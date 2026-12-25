@@ -10,11 +10,21 @@ const broadcastLimiter = rateLimit({
   keyGenerator: (req) => `broadcast:${req.user.userId}`,
   message: { success: false, message: 'Too many broadcast messages, please try again later', code: 'BROADCAST_RATE_LIMIT' },
 });
+// Looking people up by username: enough for a person, too slow for guessing names.
+const reachLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `reach:${req.user.userId}`,
+  message: { success: false, message: 'Too many searches, please try again later', code: 'TOO_MANY_LOOKUPS' },
+});
 const {
   sendMessage,
   sendBroadcastMessage,
   broadcastCapability,
   broadcastRecipients,
+  findWritable,
   getConversations,
   getChatHistory,
   markMessagesAsRead,
@@ -33,7 +43,6 @@ const {
   deleteGhostMessages,
   deleteViewedGhostMessages, // ✅ FIX #3
   markBurnViewed,
-  cleanupExpiredMessages,
   clearMessages,
   deleteConversation,
   setChatMute,
@@ -48,6 +57,7 @@ router.post('/send', sendMessage);
 router.get('/broadcast-capability', broadcastCapability);
 router.get('/broadcast/recipients', broadcastRecipients);
 router.post('/broadcast/send', broadcastLimiter, sendBroadcastMessage);
+router.get('/reach/:username', reachLimiter, findWritable);
 
 router.get('/conversations', getConversations);
 
@@ -89,7 +99,6 @@ router.get('/encryption/public-key/:userId', getPublicKey);
 router.post('/ghost/delete', deleteGhostMessages);
 router.post('/ghost/delete-viewed', deleteViewedGhostMessages); // ✅ FIX #3
 router.put('/burn/:messageId/viewed', markBurnViewed);
-router.post('/timer/cleanup', cleanupExpiredMessages);
 
 // Clear all messages in a conversation
 router.delete('/clear/:contactId', clearMessages);

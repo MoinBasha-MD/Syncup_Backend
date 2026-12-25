@@ -1,6 +1,8 @@
+const mongoose = require('mongoose');
 const IntentNotification = require('../models/IntentNotification');
 const User = require('../models/userModel');
 const socketManager = require('../socketManager');
+const friendlyPush = require('../services/friendlyPush');
 
 const INTENT_TYPES = ['call', 'text', 'emergency', 'wave', 'nudge', 'free'];
 // Friendly pings and watches are for friends only (call/text/emergency keep their old rules).
@@ -12,6 +14,9 @@ const REPEAT_COOLDOWN_MS = 60 * 60 * 1000;
 // The expiry sweep runs up to a minute after a status ends, so a watch outlives it a little.
 const WATCH_GRACE_MS = 15 * 60 * 1000;
 const NUDGE_DAILY_LIMIT = 50;
+const KNOCK_REASONS = ['quick', 'catch_up', 'important'];
+const KNOCK_REPLIES = ['come_in', 'ten_min', 'text_me', 'not_now'];
+const RECENT_DAYS = 14;
 
 /** Is this person's main status running, and when does it end (null = no end time)? */
 const mainStatusWindow = (user, now = new Date()) => {
@@ -31,6 +36,10 @@ exports.sendIntentNotification = async (req, res) => {
   try {
     const fromUserId = req.user.userId;
     const { toUserId, intentType } = req.body;
+    const reason = intentType === 'call' ? req.body.reason ?? null : null;
+    if (reason !== null && !KNOCK_REASONS.includes(reason)) {
+      return res.status(400).json({ success: false, message: `Invalid reason. Must be one of: ${KNOCK_REASONS.join(', ')}` });
+    }
 
     // Validate intent type
     if (!INTENT_TYPES.includes(intentType)) {
@@ -71,7 +80,8 @@ exports.sendIntentNotification = async (req, res) => {
       if (!window.active) {
         return res.json({ success: true, message: 'No status is running', data: { intentType, toUserId, alreadyFree: true } });
       }
-      const watchExpiry = window.endsAt ? new Date(window.endsAt.getTime() + WATCH_GRACE_MS) : new Date(now.getTime() + DAY_MS);
+      // A status can be extended, so a watch never lapses before a full day. It is closed as soon as the status ends.
+      const watchExpiry = new Date(Math.max(now.getTime() + DAY_MS, window.endsAt ? window.endsAt.getTime() + WATCH_GRACE_MS : 0));
       const watch = await IntentNotification.getActiveIntent(fromUserId, toUserId, true);
       if (watch) {
         watch.expiresAt = watchExpiry;
@@ -91,20 +101,9 @@ exports.sendIntentNotification = async (req, res) => {
       }
     }
 
-    // Calculate expiry based on user's status end time
-    let expiresAt = new Date(now.getTime() + DAY_MS); // Default 24 hours
-
-    // Check if user has an active status with end time - expire at the earliest
-    // future end among main status, legacy statusUntil, and sub-status.
-    // A wave or nudge is a hello, not a request for their time, so it keeps the full day.
-    const futureEnds = LOW_PRIORITY_TYPES.includes(intentType) ? [] : [toUser.mainEndTime, toUser.statusUntil, toUser.subEndTime]
-      .map(d => d ? new Date(d) : null)
-      .filter(d => d && d > now)
-      .sort((a, b) => a - b);
-    if (futureEnds.length > 0) {
-      expiresAt = futureEnds[0];
-      console.log(`⏰ Intent will expire with status at: ${expiresAt}`);
-    }
+    // Stays for a day, or past the end of a longer status, whose end closes it (see notifyPendingIntentSenders).
+    const window = mainStatusWindow(toUser, now);
+    const expiresAt = new Date(Math.max(now.getTime() + DAY_MS, window.endsAt ? window.endsAt.getTime() + WATCH_GRACE_MS : 0));
 
     // Check if there's already an active intent from this user to target
     const existingIntent = await IntentNotification.getActiveIntent(fromUserId, toUserId);
@@ -122,6 +121,7 @@ exports.sendIntentNotification = async (req, res) => {
     if (existingIntent) {
       // Update existing intent
       existingIntent.intentType = intentType;
+      Object.assign(existingIntent, { reason, reply: null, repliedAt: null });
       existingIntent.createdAt = new Date();
       existingIntent.expiresAt = expiresAt;
       await existingIntent.save();
@@ -133,6 +133,7 @@ exports.sendIntentNotification = async (req, res) => {
         fromUserId,
         toUserId,
         intentType,
+        reason,
         status: 'pending',
         expiresAt
       });
@@ -142,9 +143,9 @@ exports.sendIntentNotification = async (req, res) => {
     }
 
     // Get sender info for WebSocket broadcast
-    const fromUser = await User.findOne({ userId: fromUserId }).select('name phoneNumber profileImage');
+    const fromUser = await User.findOne({ userId: fromUserId }).select('userId name phoneNumber profileImage');
 
-    // Broadcast to target user via WebSocket (no push notification)
+    // Live for an open app, and a push for a closed one
     const broadcastData = {
       type: 'intent_notification',
       fromUserId: fromUserId,
@@ -152,11 +153,15 @@ exports.sendIntentNotification = async (req, res) => {
       fromUserPhone: fromUser.phoneNumber,
       fromUserImage: fromUser.profileImage,
       intentType,
+      reason,
       timestamp: new Date().toISOString()
     };
 
     socketManager.broadcastToUser(toUserId, 'intent:new', broadcastData);
-    console.log(`📡 Broadcasted intent notification to user ${toUserId}`);
+    void friendlyPush({
+      toUserId, from: { userId: fromUserId, name: fromUser.name, profileImage: fromUser.profileImage },
+      kind: intentType === 'call' ? 'knock' : intentType, variant: reason || 'none', data: { intentType, reason },
+    });
 
     res.json({
       success: true,
@@ -199,6 +204,7 @@ exports.getPendingIntents = async (req, res) => {
       fromUserPhone: intent.fromUserId.phoneNumber,
       fromUserImage: intent.fromUserId.profileImage,
       intentType: intent.intentType,
+      reason: intent.reason,
       createdAt: intent.createdAt,
       expiresAt: intent.expiresAt
     }));
@@ -230,7 +236,8 @@ exports.markAllAsRead = async (req, res) => {
     const result = await IntentNotification.updateMany(
       {
         toUserId: userId,
-        status: 'pending'
+        status: 'pending',
+        intentType: { $ne: 'free' } // other people's private watches are not mine to close
       },
       {
         $set: { 
@@ -257,6 +264,65 @@ exports.markAllAsRead = async (req, res) => {
       message: 'Failed to mark intents as read',
       error: error.message 
     });
+  }
+};
+
+/**
+ * Answer a knock. The person who knocked hears about it at once.
+ * POST /api/intent-notifications/:intentId/reply  { reply }
+ */
+exports.replyToKnock = async (req, res) => {
+  try {
+    const { reply } = req.body || {};
+    if (!KNOCK_REPLIES.includes(reply)) {
+      return res.status(400).json({ success: false, message: `Invalid reply. Must be one of: ${KNOCK_REPLIES.join(', ')}` });
+    }
+    const me = req.user;
+    const intent = mongoose.isValidObjectId(req.params.intentId)
+      ? await IntentNotification.findOneAndUpdate(
+        { _id: req.params.intentId, toUserId: me.userId, intentType: 'call' },
+        { $set: { reply, repliedAt: new Date(), status: 'acknowledged', acknowledgedAt: new Date() } }, { new: true })
+      : null;
+    if (!intent) return res.status(404).json({ success: false, code: 'NOT_FOUND', message: 'Knock not found' });
+    socketManager.broadcastToUser(intent.fromUserId, 'intent:reply', {
+      intentId: String(intent._id), fromUserId: me.userId, fromUserName: me.name, fromUserImage: me.profileImage || null, reply,
+    });
+    void friendlyPush({ toUserId: intent.fromUserId, from: me, kind: 'reply', variant: reply, data: { reply } });
+    return res.json({ success: true, data: { reply } });
+  } catch (error) {
+    console.error('❌ Error answering a knock:', error.message);
+    return res.status(500).json({ success: false, message: 'Could not send your answer' });
+  }
+};
+
+/**
+ * The activity page: what people sent me lately, and the answers to my knocks.
+ * GET /api/intent-notifications/recent
+ */
+exports.getRecent = async (req, res) => {
+  try {
+    const me = req.user.userId;
+    const rows = await IntentNotification.find({
+      createdAt: { $gt: new Date(Date.now() - RECENT_DAYS * DAY_MS) },
+      $or: [{ toUserId: me, intentType: { $ne: 'free' } }, { fromUserId: me, intentType: 'call', reply: { $ne: null } }],
+    }).sort({ createdAt: -1 }).limit(100).lean();
+    const otherOf = (row) => (row.toUserId === me ? row.fromUserId : row.toUserId);
+    const people = await User.find({ userId: { $in: rows.map(otherOf) } }).select('userId name profileImage').lean();
+    const byId = new Map(people.map(person => [person.userId, person]));
+    res.json({
+      success: true,
+      data: rows.filter(row => byId.has(otherOf(row))).map(row => ({
+        id: String(row._id), mine: row.fromUserId === me, userId: otherOf(row),
+        name: byId.get(otherOf(row)).name, profileImage: byId.get(otherOf(row)).profileImage || null,
+        intentType: row.intentType, reason: row.reason || null, reply: row.reply || null,
+        at: row.fromUserId === me ? row.repliedAt : row.createdAt,
+        // Still worth answering. Opening the activity page marks things as read, which does not answer a knock.
+        open: row.expiresAt > new Date() && (row.intentType === 'call' ? !row.reply && row.status !== 'expired' : row.status === 'pending'),
+      })),
+    });
+  } catch (error) {
+    console.error('❌ Error reading recent activity:', error.message);
+    res.status(500).json({ success: false, message: 'Could not load your activity' });
   }
 };
 

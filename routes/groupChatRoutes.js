@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { protect } = require('../middleware/authMiddleware');
+const { reportGroup } = require('../controllers/userSafetyController');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
@@ -88,6 +89,7 @@ router.post('/:groupId/mark-read', markGroupMessagesAsRead); // POST /api/group-
 router.post('/:groupId/mute', muteGroupNotifications);
 router.post('/:groupId/unmute', unmuteGroupNotifications);     // POST /api/group-chats/:groupId/mute - Mute group notifications
 router.post('/:groupId/leave', leaveGroup);                // POST /api/group-chats/:groupId/leave - Leave group
+router.post('/:groupId/report', reportGroup);
 router.post('/:groupId/transfer-ownership', transferGroupOwnership); // Creator hands the group to another active member
 
 // Group Messages Routes

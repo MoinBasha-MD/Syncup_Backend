@@ -303,7 +303,7 @@ const getGroupChatDetails = asyncHandler(async (req, res) => {
  */
 const sendGroupMessage = asyncHandler(async (req, res) => {
   const { groupId } = req.params;
-  const { message, messageType = 'text', replyTo, imageUrl, voiceMetadata, fileMetadata, encrypted = false, encryptionData, e2ee } = req.body;
+  const { message, messageType = 'text', replyTo, imageUrl, voiceMetadata, fileMetadata, encrypted = false, encryptionData, e2ee, clientMessageId } = req.body;
   const senderId = req.user.userId;
 
   console.log('🔍 [GROUP MESSAGE] Request params:', { groupId, senderId, messageType });
@@ -335,6 +335,11 @@ const sendGroupMessage = asyncHandler(async (req, res) => {
       res.status(403);
       throw new Error('You do not have permission to send messages in this group');
     }
+
+    // The first try was saved but its answer got lost: give the same message back instead of a second one.
+    const clientId = typeof clientMessageId === 'string' && clientMessageId && clientMessageId.length <= 64 ? clientMessageId : undefined;
+    const saved = clientId && await GroupMessage.findOne({ groupId, senderId, clientMessageId: clientId });
+    if (saved) return res.status(200).json({ success: true, data: saved, message: 'Message sent successfully' });
 
     // Get group settings
     const groupChat = await GroupChat.findById(groupId);
@@ -387,6 +392,7 @@ const sendGroupMessage = asyncHandler(async (req, res) => {
       groupId,
       senderId,
       senderName: sender.name,
+      clientMessageId: clientId,
       message: isE2eeV2(e2ee) ? '' : (message || ''),
       messageType,
       ...(isE2eeV2(e2ee) ? {
@@ -543,6 +549,7 @@ const sendGroupMessage = asyncHandler(async (req, res) => {
           },
           inApp: 'none',
           socket: false,
+          persist: false, // unread group messages are counted in the chat list; stored notices came back after being read
           push: member.notificationSettings?.muted !== true && chatPushEnabled.get(member.userId) !== false,
           data: {
             groupId: String(groupId),
@@ -707,6 +714,13 @@ const addGroupMembers = asyncHandler(async (req, res) => {
       throw new Error('All specified users are already members');
     }
 
+    // Nobody can be pulled into a group by someone they blocked, or by someone who blocked them.
+    const blocks = await Promise.all(newMemberIds.map(memberId => Block.isMutuallyBlocked(userId, memberId)));
+    if (blocks.some(block => block.anyBlocked)) {
+      res.status(403);
+      throw new Error('One of these people cannot be added');
+    }
+
     // Add new members
     const memberRecords = newMemberIds.map(memberId => ({
       groupId,
@@ -752,10 +766,10 @@ const addGroupMembers = asyncHandler(async (req, res) => {
       // Broadcast system message to all group members
       try {
         groupChat.members.forEach(member => {
+          // Flat, like every other message: the app shows `message` as text.
           broadcastToUser(member, 'group:message', {
-            groupId,
-            message: systemMessage,
-            messageType: 'system'
+            _id: systemMessage._id, groupId, senderId: 'system', senderName: adderName,
+            message: systemMessage.message, messageType: 'system', timestamp: systemMessage.createdAt,
           });
         });
       } catch (broadcastError) {
@@ -1252,6 +1266,21 @@ const toggleGroupMessageReaction = asyncHandler(async (req, res) => {
   }
 });
 
+/** The group list shows the newest message, so it has to follow when that one is edited or deleted. */
+const refreshPreview = async (groupId, messageId) => {
+  const group = await GroupChat.findById(groupId);
+  if (String(group?.lastMessage?.messageId) !== String(messageId)) return;
+  const [newest] = await GroupMessage.findGroupMessages(groupId, 1, 1);
+  if (newest) {
+    const { lastActivity } = group;
+    group.updateLastMessage(newest);
+    group.lastActivity = lastActivity; // the group does not jump to the top of the list
+  } else {
+    group.lastMessage = undefined;
+  }
+  await group.save();
+};
+
 /**
  * @desc    Edit a group message (sender only)
  * @route   PUT /api/group-chats/:groupId/messages/:messageId
@@ -1313,6 +1342,7 @@ const editGroupMessage = asyncHandler(async (req, res) => {
   }
 
   await groupMessage.save();
+  await refreshPreview(groupId, messageId);
 
   for (const member of allActiveMembers) {
     if (member.userId !== userId) {
@@ -1384,6 +1414,7 @@ const deleteGroupMessage = asyncHandler(async (req, res) => {
 
   groupMessage.deleteMessage(userId, 'everyone');
   await groupMessage.save();
+  await refreshPreview(groupId, messageId);
 
   const allActiveMembers = await GroupMember.find({ groupId, isActive: true });
   for (const member of allActiveMembers) {

@@ -1,3 +1,4 @@
+require('./utils/redactLogs').installLogRedaction(); // first, so every later log line passes through it
 const express = require('express');
 
 const dotenv = require('dotenv');
@@ -18,7 +19,6 @@ const os = require('os');
 
 const { 
 
-  setupClustering, 
 
   performanceOptimization, 
 
@@ -194,15 +194,6 @@ require('./utils/adminCrypto').getTotpEncKey();
 
 
 
-// Setup clustering for production (must be before other initializations)
-
-if (setupClustering()) {
-
-  // This is the master process, exit here
-
-  return;
-
-}
 
 
 
@@ -560,7 +551,8 @@ if (!fs.existsSync(path.join(__dirname, 'logs'))) {
 
 // Apply rate limiters to specific routes for better performance and security
 
-app.use('/api/auth', authLimiter, authRoutes); // Authentication routes with stricter limits
+// The app asks /auth/test whether the server is reachable. Counting that locked out everyone behind one shared network.
+app.use('/api/auth', (req, res, next) => (req.path === '/test' ? next() : authLimiter(req, res, next)), authRoutes); // Authentication routes with stricter limits
 
 app.use('/api/users', apiLimiter, userRoutes); // User routes
 
@@ -689,6 +681,8 @@ app.use('/api', apiLimiter, require('./routes/savedVibesRoutes')); // Saved vibe
 
 app.use('/api', apiLimiter, require('./routes/commentMentionsRoutes')); // Comment mentions/tagging routes (Feature 2)
 
+app.use('/api/up-for', apiLimiter, require('./routes/upForRoutes')); // "Both in": private picks, shown only on a match
+app.use('/api/together', apiLimiter, require('./routes/togetherRoutes')); // Join a friend's status
 app.use('/api/intent-notifications', apiLimiter, require('./routes/intentNotificationRoutes')); // Intent notifications (visual contact indicators)
 
 app.use('/api/places', apiLimiter, placesRoutes); // Places caching and nearby places (Geoapify integration)
@@ -1164,6 +1158,11 @@ console.log('⚡ Agent System: DISABLED for performance optimization');
 
 
 // Graceful shutdown
+
+// One failed background task must not take everybody offline.
+process.on('unhandledRejection', (reason) => {
+  console.error('❌ [SERVER] Unhandled rejection:', reason);
+});
 
 process.on('SIGTERM', () => {
 

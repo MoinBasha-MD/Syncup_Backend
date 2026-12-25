@@ -9,6 +9,9 @@ const mongoose = require('mongoose');
  */
 const rippleReportSchema = new mongoose.Schema(
   {
+    // What the report is about. For a 'user' or 'group' report, rippleId holds the database id of that person or
+    // group, which keeps the "one report per reporter" index below working for all of them.
+    subject: { type: String, enum: ['ripple', 'user', 'group'], default: 'ripple' },
     rippleId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Ripple',

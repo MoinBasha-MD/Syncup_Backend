@@ -34,6 +34,8 @@ const groupCallSchema = new mongoose.Schema({
   status: { type: String, enum: ['active', 'ended'], default: 'active', index: true },
   participants: [groupCallParticipantSchema],
   endedAt: Date,
+  /** People who took this call off their own list. */
+  hiddenFor: { type: [String], default: [] },
 }, { timestamps: true });
 
 groupCallSchema.index({ 'participants.userId': 1, 'participants.status': 1 });

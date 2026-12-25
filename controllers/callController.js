@@ -6,99 +6,69 @@ const liveKitService = require('../services/liveKitService');
 const { findAuthorizedCall } = require('../services/socketAuthorization');
 const { TrackSource } = require('@livekit/protocol');
 
+// Deleting a call only takes it off your own list.
+const myCalls = (userId) => ({ $or: [{ callerId: userId }, { receiverId: userId }], hiddenFor: { $ne: userId } });
+const myGroupCalls = (userId) => ({ 'participants.userId': userId, hiddenFor: { $ne: userId } });
+
 // @desc    Get call history for current user with detailed statistics
 // @route   GET /api/calls/history
 // @access  Private
 const getCallHistory = asyncHandler(async (req, res) => {
-  const userId = req.user.userId;
-  const limit = parseInt(req.query.limit) || 50;
-  const page = parseInt(req.query.page) || 1;
-  const skip = (page - 1) * limit;
+  const { userId } = req.user;
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
+  const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
 
-  const calls = await Call.find({
-    $or: [
-      { callerId: userId },
-      { receiverId: userId }
-    ]
-  })
-  .sort({ createdAt: -1 })
-  .limit(limit)
-  .skip(skip)
-  .lean();
+  // Group calls share the timeline, so a page is cut from both kinds together.
+  // shortcut: reads everything up to the page asked for, use a date cursor once histories run to thousands of calls.
+  const newest = (Model, filter) => Model.find(filter).sort({ createdAt: -1 }).limit(page * limit).lean();
+  const [calls, groupCalls, callCount, groupCount] = await Promise.all([
+    newest(Call, myCalls(userId)), newest(GroupCall, myGroupCalls(userId)),
+    Call.countDocuments(myCalls(userId)), GroupCall.countDocuments(myGroupCalls(userId)),
+  ]);
+  const shown = [...calls, ...groupCalls.map(call => ({ ...call, group: true }))]
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+    .slice((page - 1) * limit, page * limit);
 
-  // Group calls the user participated in, folded into the same list.
-  const groupCalls = await GroupCall.find({
-    'participants.userId': userId,
-  })
-    .sort({ createdAt: -1 })
-    .limit(limit)
-    .lean();
+  const otherIn = (call) => (call.callerId === userId ? call.receiverId : call.callerId);
+  const people = await User.find({ userId: { $in: shown.filter(call => !call.group).map(otherIn) } }).select('userId name profileImage').lean();
+  const personOf = new Map(people.map(person => [person.userId, person]));
 
-  // Populate user details for each call
-  const callsWithUserDetails = await Promise.all(calls.map(async (call) => {
+  const entry = ({ hiddenFor, ...call }) => {
     const isOutgoing = call.callerId === userId;
-    const otherUserId = isOutgoing ? call.receiverId : call.callerId;
-    
-    // Fetch other user details
-    const otherUser = await User.findOne({ userId: otherUserId })
-      .select('userId name profileImage')
-      .lean();
-    
+    const person = personOf.get(otherIn(call));
     return {
       ...call,
       isOutgoing,
-      otherUser: otherUser ? {
-        userId: otherUser.userId,
-        name: otherUser.name || 'Unknown',
-        profileImage: otherUser.profileImage || null
-      } : {
-        userId: otherUserId,
-        name: isOutgoing ? call.receiverName : call.callerName,
-        profileImage: isOutgoing ? call.receiverAvatar : call.callerAvatar
-      }
+      otherUser: {
+        userId: otherIn(call),
+        name: person ? person.name || 'Unknown' : isOutgoing ? call.receiverName : call.callerName,
+        profileImage: (person ? person.profileImage : isOutgoing ? call.receiverAvatar : call.callerAvatar) || null,
+      },
     };
-  }));
-
-  const groupEntries = groupCalls.map(gc => ({
+  };
+  const groupEntry = (gc) => ({
     callId: gc.callId,
     callType: gc.callType,
     group: true,
     groupId: gc.groupId,
     isOutgoing: gc.hostId === userId,
-    status: gc.status === 'ended' ? 'ended' : gc.status,
+    status: gc.status,
     createdAt: gc.createdAt,
     duration: gc.endedAt && gc.createdAt
       ? Math.max(0, Math.round((new Date(gc.endedAt) - new Date(gc.createdAt)) / 1000))
       : 0,
-    participants: (gc.participants || []).map(p => ({
-      userId: p.userId, name: p.name, avatar: p.avatar, status: p.status,
-    })),
+    participants: (gc.participants || []).map(p => ({ userId: p.userId, name: p.name, avatar: p.avatar, status: p.status })),
     otherUser: {
       userId: gc.hostId,
       name: gc.participants?.find(p => p.userId === gc.hostId)?.name || 'Group call',
     },
-  }));
-
-  const merged = [...callsWithUserDetails, ...groupEntries]
-    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-    .slice(0, limit);
-
-  const total = await Call.countDocuments({
-    $or: [
-      { callerId: userId },
-      { receiverId: userId }
-    ]
   });
 
+  const total = callCount + groupCount;
   res.json({
     success: true,
-    calls: merged,
-    pagination: {
-      total,
-      page,
-      pages: Math.ceil(total / limit),
-      limit
-    }
+    calls: shown.map(call => (call.group ? groupEntry(call) : entry(call))),
+    pagination: { total, page, pages: Math.ceil(total / limit), limit },
   });
 });
 
@@ -110,6 +80,7 @@ const getMissedCalls = asyncHandler(async (req, res) => {
 
   const missedCalls = await Call.find({
     receiverId: userId,
+    hiddenFor: { $ne: userId },
     status: 'missed'
   })
   .sort({ createdAt: -1 });
@@ -174,27 +145,19 @@ const markCallAsSeen = asyncHandler(async (req, res) => {
 // @access  Private
 const deleteCall = asyncHandler(async (req, res) => {
   const { callId } = req.params;
-  const userId = req.user.userId;
+  const { userId } = req.user;
 
-  const call = await Call.findOne({
-    callId,
-    $or: [
-      { callerId: userId },
-      { receiverId: userId }
-    ]
-  });
-
+  const hide = (Model, filter) => Model.findOneAndUpdate({ callId, ...filter }, { $addToSet: { hiddenFor: userId } }, { new: true });
+  const call = await hide(Call, myCalls(userId)) || await hide(GroupCall, myGroupCalls(userId));
   if (!call) {
     res.status(404);
     throw new Error('Call not found');
   }
+  // Kept for the others in it, gone for good once nobody lists it any more.
+  const people = call.participants ? call.participants.map(p => p.userId) : [call.callerId, call.receiverId];
+  if (people.every(id => call.hiddenFor.includes(id))) await call.deleteOne();
 
-  await call.deleteOne();
-
-  res.json({
-    success: true,
-    message: 'Call deleted from history'
-  });
+  res.json({ success: true, message: 'Call deleted from history' });
 });
 
 // @desc    Get call statistics

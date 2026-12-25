@@ -26,6 +26,7 @@ const liveKitService = require('./services/liveKitService');
 const { validateEnvelope, isE2eeV2 } = require('./utils/e2eeEnvelope');
 const Notification = require('./models/Notification');
 const GroupChat = require('./models/groupChatModel');
+const LocationSettings = require('./models/LocationSettings');
 const { createTypingRelay } = require('./services/typingRelay');
 
 // Typing presence relay. broadcastToUser is looked up when a notice is sent, not when this module loads.
@@ -50,8 +51,6 @@ const userSockets = new Map();
 // All connected sockets per user (multi-device). `userSockets` keeps pointing
 // at the most recently connected socket for backwards compatibility.
 const userSocketSets = new Map();
-// Map to store user's contacts for quick lookup
-const userContactsMap = new Map();
 // Enhanced connection statistics with analytics
 const connectionStats = {
   totalConnections: 0,
@@ -131,8 +130,10 @@ const initializeSocketIO = (server) => {
       socketId: socket.id
     });
     
-    // Rate limiting for auth attempts
-    const attempts = authAttempts.get(clientIP) || { count: 0, resetTime: now + 60000 };
+    // Rate limiting for auth attempts, per login. Not per address: behind the proxy every phone has the same one, and
+    // mobile networks share one too, so a few phones with an old login would lock everybody out.
+    const who = String(socket.handshake.auth?.token || clientIP).slice(-32);
+    const attempts = authAttempts.get(who) || { count: 0, resetTime: now + 60000 };
     
     if (now > attempts.resetTime) {
       attempts.count = 0;
@@ -141,12 +142,12 @@ const initializeSocketIO = (server) => {
     
     if (attempts.count >= 10) { // Max 10 attempts per minute
       connectionStats.authFailures++;
-      console.log('❌ Rate limit exceeded for IP:', clientIP);
+      console.log('❌ Too many connection attempts with one login from:', clientIP);
       return next(new Error('Too many authentication attempts. Please try again later.'));
     }
     
     attempts.count++;
-    authAttempts.set(clientIP, attempts);
+    authAttempts.set(who, attempts);
     
     try {
       const token = socket.handshake.auth.token || socket.handshake.headers.authorization?.replace('Bearer ', '');
@@ -257,7 +258,7 @@ const initializeSocketIO = (server) => {
       });
       
       // Reset auth attempts on successful authentication
-      authAttempts.delete(clientIP);
+      authAttempts.delete(who);
       
       next();
     } catch (error) {
@@ -301,6 +302,12 @@ const initializeSocketIO = (server) => {
       return;
     }
     
+    // Handlers read fields from what the phone sent, so give them an object even when it sent nothing.
+    socket.use((packet, next) => {
+      if (packet[1] === undefined || packet[1] === null) packet[1] = {};
+      next();
+    });
+
     const userObjectId = socket.user.id.toString(); // MongoDB _id
     const userId = socket.user.userId; // Actual userId field
     const userName = socket.user.name || 'Unknown';
@@ -366,127 +373,15 @@ const initializeSocketIO = (server) => {
       console.error('Error setting AI online:', error);
     }
     
-    // Cache user's contacts for quick lookup during status broadcasts
+    // Tell friends they are online, and give them everyone's status as they may see it.
     try {
-      const user = await User.findById(socket.user.id).select('contacts').lean();
-      if (user && user.contacts && user.contacts.length > 0) {
-        const contactIds = user.contacts.map(id => id.toString());
-        userContactsMap.set(userId, new Set(contactIds));
-        
-        if (process.env.NODE_ENV !== 'production') {
-          console.log(`✅ Cached ${contactIds.length} contacts for user ${userId}`);
-        }
-        
-        // PERF FIX: Single batch query instead of N+1 per-contact findById loop
-        const contactUsers = await User.find(
-          { _id: { $in: user.contacts } },
-          'userId'
-        ).lean();
-        
-        // Broadcast online status to all online contacts at once
-        let notifiedCount = 0;
-        for (const contactUser of contactUsers) {
-          if (contactUser.userId) {
-            const contactSocket = userSockets.get(contactUser.userId);
-            if (contactSocket && contactSocket.connected) {
-              contactSocket.emit('contact_online_status', {
-                userId: userId,
-                isOnline: true,
-                lastSeen: new Date()
-              });
-              notifiedCount++;
-            }
-          }
-        }
-        
-        if (process.env.NODE_ENV !== 'production') {
-          console.log(`📢 [ONLINE STATUS] Notified ${notifiedCount}/${contactUsers.length} online contacts that ${userName} is ONLINE`);
-        }
-      } else {
-        userContactsMap.set(userId, new Set());
-      }
-      
-      // Send initial status of ALL contacts AND friends to the user
-      try {
-        const contactIds = user.contacts || [];
-        
-        // ⚡ PERFORMANCE OPTIMIZATION: Run both Friend queries in parallel with lean()
-        const [friendDocs1, friendDocs2] = await Promise.all([
-          Friend.find({ userId: userId, status: 'accepted', isDeleted: false }).select('friendUserId').lean(),
-          Friend.find({ friendUserId: userId, status: 'accepted', isDeleted: false }).select('userId').lean()
-        ]);
-        
-        const friendUserIds = [
-          ...friendDocs1.map(f => f.friendUserId),
-          ...friendDocs2.map(f => f.userId)
-        ];
-        
-        // Convert friend userIds to ObjectIds + merge with contacts (parallel)
-        const friendUsers = friendUserIds.length > 0
-          ? await User.find({ userId: { $in: friendUserIds } }).select('_id').lean()
-          : [];
-        const friendObjectIds = friendUsers.map(u => u._id);
-        
-        const allContactIds = [...new Set([...contactIds.map(id => id.toString()), ...friendObjectIds.map(id => id.toString())])];
-        
-        // ✅ FIX: Update userContactsMap to include Friend ObjectIds (was only caching old contacts array)
-        // This ensures broadcastStatusUpdate cache hits work for Friend-based relationships
-        if (allContactIds.length > 0) {
-          userContactsMap.set(userId, new Set(allContactIds));
-          
-          if (process.env.NODE_ENV !== 'production') {
-            console.log(`✅ [CACHE] Updated userContactsMap for ${userName}: ${allContactIds.length} contacts+friends`);
-          }
-        }
-        
-        // ⚡ PERFORMANCE OPTIMIZATION: Limit initial status load to 100 contacts max
-        if (allContactIds.length > 0) {
-          let contacts = await User.find(
-            { _id: { $in: allContactIds } },
-            'userId name phoneNumber status customStatus statusUntil statusChangedAt isOnline lastSeen statusLocation mainStatus subStatus mainDuration subDuration mainDurationLabel subDurationLabel mainStartTime mainEndTime subStartTime subEndTime'
-          ).limit(100).lean();
-          contacts = await Promise.all(contacts.map(contact => StatusPrivacy.projectStatusForViewer(contact, socket.user.id)));
-          
-          if (contacts.length > 0) {
-            const statusData = {
-              contacts: contacts.map(contact => ({
-                contactId: contact._id,
-                userId: contact.userId,
-                phoneNumber: contact.phoneNumber,
-                name: contact.name,
-                status: contact.status,
-                customStatus: contact.customStatus,
-                statusUntil: contact.statusUntil,
-                statusChangedAt: contact.statusChangedAt,
-                statusWithheld: contact.statusWithheld === true,
-                isOnline: contact.isOnline,
-                lastSeen: contact.lastSeen,
-                statusLocation: contact.statusLocation,
-                mainStatus: contact.mainStatus,
-                subStatus: contact.subStatus,
-                mainDuration: contact.mainDuration,
-                subDuration: contact.subDuration,
-                mainDurationLabel: contact.mainDurationLabel,
-                subDurationLabel: contact.subDurationLabel,
-                mainStartTime: contact.mainStartTime,
-                mainEndTime: contact.mainEndTime,
-                subStartTime: contact.subStartTime,
-                subEndTime: contact.subEndTime
-              }))
-            };
-            
-            socket.emit('contacts_status_initial', statusData);
-            
-            if (process.env.NODE_ENV !== 'production') {
-              console.log(`✅ [INITIAL STATUS] Sent status for ${contacts.length}/${allContactIds.length} contacts+friends to ${userName}`);
-            }
-          }
-        }
-      } catch (initialStatusError) {
-        console.error(`❌ [INITIAL STATUS] Error sending initial status:`, initialStatusError);
+      const me = await User.findById(socket.user.id).select('userId phoneNumber contacts').lean();
+      if (me) {
+        await sendPresence(me, true);
+        socket.emit('contacts_status_initial', { contacts: await statusSnapshotFor(me) });
       }
     } catch (error) {
-      console.error('Error caching user contacts:', error);
+      console.error('❌ [STATUS] Could not send the first statuses:', error.message);
     }
 
     // ── Deliver pending unread notifications on connect ──────────────────────
@@ -551,29 +446,8 @@ const initializeSocketIO = (server) => {
         });
         console.log(`✅ [ONLINE STATUS] User ${userName} set to OFFLINE`);
         
-        // ✅ Broadcast offline status to user's contacts
-        // PERF FIX: Use cached contacts map + single batch query instead of N+1 loop
-        const cachedContactIds = userContactsMap.get(userId);
-        if (cachedContactIds && cachedContactIds.size > 0) {
-          const contactObjectIds = Array.from(cachedContactIds);
-          const contactUsers = await User.find(
-            { _id: { $in: contactObjectIds } },
-            'userId'
-          ).lean();
-          
-          let notifiedCount = 0;
-          const offlinePayload = { userId, isOnline: false, lastSeen: new Date() };
-          for (const contactUser of contactUsers) {
-            if (contactUser.userId) {
-              const contactSocket = userSockets.get(contactUser.userId);
-              if (contactSocket && contactSocket.connected) {
-                contactSocket.emit('contact_online_status', offlinePayload);
-                notifiedCount++;
-              }
-            }
-          }
-          console.log(`📢 [ONLINE STATUS] Notified ${notifiedCount}/${contactUsers.length} online contacts that ${userName} is OFFLINE`);
-        }
+        const me = await User.findById(userObjectId).select('userId phoneNumber contacts').lean();
+        if (me) await sendPresence(me, false);
       } catch (error) {
         console.error('❌ [ONLINE STATUS] Error setting user offline:', error);
       }
@@ -596,7 +470,24 @@ const initializeSocketIO = (server) => {
 
       if (!stillConnected) {
         userSockets.delete(userId);
-        userContactsMap.delete(userId);
+        // Someone who vanished mid-call (crash, dead battery) would stay "on a call" for ever. Give them time to come back.
+        setTimeout(async () => {
+          if (connectedSockets(userId).length) return;
+          for (const [callId, entry] of activeCalls.entries()) {
+            if (entry.callerId !== userId && entry.receiverId !== userId) continue;
+            const call = await Call.findOne({ callId }).catch(() => null);
+            if (call?.status === 'ringing') continue; // the ringing timer deals with these
+            activeCalls.delete(callId);
+            if (!call || call.status !== 'connected') continue;
+            call.status = 'ended';
+            call.endTime = new Date();
+            call.endReason = 'network_error';
+            call.calculateDuration();
+            await call.save().catch(() => {});
+            const other = call.callerId === userId ? call.receiverId : call.callerId;
+            connectedSockets(other).forEach(target => target.emit('call:ended', { callId, duration: call.duration, endReason: 'network_error' }));
+          }
+        }, 90000).unref();
       }
     });
     
@@ -741,19 +632,6 @@ const initializeSocketIO = (server) => {
           success: false,
           message: 'Device registration failed: ' + error.message
         });
-      }
-    });
-
-    // Handle contact list update
-    socket.on('update_contacts', async () => {
-      try {
-        // Refresh contacts cache when user updates their contacts
-        const user = await User.findById(socket.user.id);
-        if (user && user.contacts) {
-          userContactsMap.set(userId, new Set(user.contacts.map(id => id.toString())));
-        }
-      } catch (error) {
-        console.error('Error updating contacts cache:', error);
       }
     });
 
@@ -1346,46 +1224,7 @@ const initializeSocketIO = (server) => {
               timedOutReceiverSocket.emit('call:timeout', { callId });
             }
 
-            // Send missed call FCM notification to receiver
-            try {
-              // Persist a durable notification record so the missed call
-              // survives even if FCM is dropped (device offline, TTL expired).
-              try {
-                await Notification.create({
-                  userId: receiver.userId,
-                  type: 'call_missed',
-                  fromUserId: userId,
-                  message: `Missed ${callType} call from ${caller?.name || 'Unknown'}`,
-                  data: {
-                    type: 'missed_call',
-                    callId,
-                    callerId: userId,
-                    callerName: caller?.name || 'Unknown',
-                    callType,
-                  }
-                });
-                console.log(`✅ [CALL] Missed call notification persisted to Notification collection`);
-              } catch (dbErr) {
-                console.error('❌ [CALL] Failed to persist missed call notification:', dbErr.message);
-              }
-
-              await fcmNotificationService.sendVisibleNotification(receiver.userId, {
-                title: `Missed ${callType} call`,
-                body: `You missed a ${callType} call from ${caller?.name || 'Unknown'}`,
-                channelId: 'syncup-general-channel',
-                sound: 'default',
-                data: {
-                  type: 'missed_call',
-                  callId,
-                  callerId: userId,
-                  callerName: caller?.name || 'Unknown',
-                  callType,
-                }
-              });
-              console.log(`📱 [CALL] Missed call notification sent to ${receiver.userId}`);
-            } catch (err) {
-              console.error('❌ [CALL] Failed to send missed call notification:', err);
-            }
+            await notifyMissedCall({ callId, callType, callerId: userId, callerName: caller?.name, receiverId: receiver.userId });
           }
         }, 60000); // 60 seconds
         
@@ -1668,9 +1507,11 @@ const initializeSocketIO = (server) => {
         
         const call = await findAuthorizedCall(Call, userId, callId);
         if (call) {
-          call.status = 'ended';
+          // The caller gave up before anyone answered: that is a missed call, and the other phone must stop ringing.
+          const cancelled = call.status === 'ringing' && call.callerId === userId;
+          call.status = cancelled ? 'missed' : 'ended';
           call.endTime = new Date();
-          call.endReason = 'user_ended';
+          call.endReason = cancelled ? 'cancelled' : 'user_ended';
           call.calculateDuration();
           await call.save();
 
@@ -1691,18 +1532,13 @@ const initializeSocketIO = (server) => {
           const callerId = call.callerId;
           const receiverId = call.receiverId;
           
-          [callerId, receiverId].forEach(notifyUserId => {
-            if (notifyUserId !== userId) { // Don't notify the user who ended the call
-              const userSocket = userSockets.get(notifyUserId);
-              if (userSocket && userSocket.connected) {
-                userSocket.emit('call:ended', {
-                  callId,
-                  duration: call.duration,
-                  endReason: 'user_ended'
-                });
-              }
-            }
-          });
+          const other = callerId === userId ? receiverId : callerId;
+          connectedSockets(other).forEach(target => target.emit('call:ended', { callId, duration: call.duration, endReason: call.endReason }));
+          if (cancelled) {
+            // Reaches a sleeping phone, whose ringing screen has no socket.
+            fcmNotificationService.sendDataNotification(receiverId, { type: 'call_cancelled', callId }, { ttlMs: 60000 }).catch(() => {});
+            await notifyMissedCall({ callId, callType: call.callType, callerId, callerName: userName, receiverId });
+          }
         }
         
       } catch (error) {
@@ -2473,158 +2309,6 @@ const initializeSocketIO = (server) => {
       connectionStats.notificationDismissals = (connectionStats.notificationDismissals || 0) + 1;
     });
 
-    // 📡 STATUS BROADCASTING: Handle direct status update events from frontend
-    socket.on('status_update', async (statusUpdateData) => {
-      try {
-        console.log(`📡 [STATUS] Direct status update received from ${userName} (${userId}):`, statusUpdateData);
-        
-        // Extract the comprehensive privacy and targeting data from frontend
-        const {
-          status,
-          customStatus,
-          statusUntil,
-          location,
-          broadcastScope,
-          locationSharingScope,
-          privacySettings,
-          userGroups,
-          connectionTypes,
-          // ✅ FIX: Extract hierarchical status fields
-          mainStatus,
-          mainDuration,
-          mainDurationLabel,
-          mainStartTime,
-          mainEndTime,
-          subStatus,
-          subDuration,
-          subDurationLabel,
-          subStartTime,
-          subEndTime
-        } = statusUpdateData;
-        
-        // Get the user from database
-        const user = await User.findById(socket.user.id);
-        if (!user) {
-          console.error(`❌ [STATUS] User not found for status update: ${userId}`);
-          return;
-        }
-        
-        // ✅ FIX Bug #3, #4, #5: SERVER-SIDE PRIVACY VALIDATION
-        console.log(`🔒 [STATUS] Validating privacy settings server-side...`);
-        
-        // Get user's saved privacy settings from database
-        const dbPrivacySettings = await StatusPrivacy.getPrivacySettings(socket.user.id);
-        console.log(`🔒 [STATUS] Database privacy settings:`, {
-          visibility: dbPrivacySettings.visibility,
-          allowedGroups: dbPrivacySettings.allowedGroups?.length || 0,
-          allowedContacts: dbPrivacySettings.allowedContacts?.length || 0
-        });
-        
-        // Use database settings as source of truth (don't trust frontend)
-        const effectiveVisibility = dbPrivacySettings.visibility;
-        const effectiveAllowedGroups = dbPrivacySettings.allowedGroups || [];
-        const effectiveAllowedContacts = dbPrivacySettings.allowedContacts || [];
-        
-        console.log(`🔒 [STATUS] Effective privacy: ${effectiveVisibility}`);
-        
-        // Don't broadcast if private
-        if (effectiveVisibility === 'private') {
-          console.log(`🔒 [STATUS] Status is PRIVATE - not broadcasting`);
-          // Still save to database but don't broadcast
-          user.status = status;
-          user.customStatus = customStatus || '';
-          user.statusUntil = statusUntil;
-          await user.save();
-          return;
-        }
-        
-        // Validate allowedGroups if using selected_groups visibility
-        if (effectiveVisibility === 'selected_groups' && effectiveAllowedGroups.length === 0) {
-          console.log(`⚠️ [STATUS] selected_groups visibility but no groups selected - treating as private`);
-          user.status = status;
-          user.customStatus = customStatus || '';
-          user.statusUntil = statusUntil;
-          await user.save();
-          return;
-        }
-        
-        // Validate allowedContacts if using custom_list visibility
-        if (effectiveVisibility === 'custom_list' && effectiveAllowedContacts.length === 0) {
-          console.log(`⚠️ [STATUS] custom_list visibility but no contacts selected - treating as private`);
-          user.status = status;
-          user.customStatus = customStatus || '';
-          user.statusUntil = statusUntil;
-          await user.save();
-          return;
-        }
-        
-        console.log(`✅ [STATUS] Privacy validation passed - proceeding with broadcast`);
-        
-        // ✅ FIX: Save hierarchical status to database
-        user.status = status;
-        user.customStatus = customStatus || '';
-        user.statusUntil = statusUntil;
-        user.mainStatus = mainStatus || status;
-        user.mainDuration = mainDuration || 0;
-        user.mainDurationLabel = mainDurationLabel || '';
-        user.mainStartTime = mainStartTime || null;
-        user.mainEndTime = mainEndTime || null;
-        user.subStatus = subStatus || null;
-        user.subDuration = subDuration || 0;
-        user.subDurationLabel = subDurationLabel || '';
-        user.subStartTime = subStartTime || null;
-        user.subEndTime = subEndTime || null;
-        
-        if (location) {
-          user.statusLocation = location;
-        }
-        
-        await user.save();
-        console.log(`✅ [STATUS] Saved hierarchical status to database for ${userName}`);
-        
-        // Prepare the status data for broadcasting
-        const broadcastStatusData = {
-          status: status,
-          customStatus: customStatus || '',
-          statusUntil: statusUntil,
-          statusLocation: location,
-          // ✅ FIX: Include hierarchical status in broadcast
-          mainStatus: mainStatus || status,
-          mainDuration: mainDuration,
-          mainDurationLabel: mainDurationLabel,
-          mainStartTime: mainStartTime,
-          mainEndTime: mainEndTime,
-          subStatus: subStatus,
-          subDuration: subDuration,
-          subDurationLabel: subDurationLabel,
-          subStartTime: subStartTime,
-          subEndTime: subEndTime
-        };
-        
-        // NO LOCATION RESTRICTIONS - If location exists, broadcast to EVERYONE
-        if (location) {
-          console.log(`📍 [BACKEND] Location data received:`, JSON.stringify(location));
-          console.log(`✅ [BACKEND] Location will be broadcast to ALL contacts & app connections`);
-        } else {
-          console.log(`⚠️ [BACKEND] No location data provided`);
-        }
-        
-        console.log(`📡 [STATUS] Broadcasting status update with SERVER-VALIDATED privacy controls`);
-        
-        // Pass the validated privacy settings to broadcast function
-        broadcastStatusUpdate(user, broadcastStatusData, {
-          visibility: effectiveVisibility,
-          allowedGroups: effectiveAllowedGroups,
-          allowedContacts: effectiveAllowedContacts
-        });
-        
-        console.log(`✅ [STATUS] Successfully processed direct status update from ${userName}`);
-        
-      } catch (error) {
-        console.error(`❌ [STATUS] Error processing direct status update from ${userName}:`, error);
-      }
-    });
-
     // 📬 PENDING NOTIFICATIONS: Client requests unread notifications (e.g. on app resume)
     socket.on('request_pending_notifications', async () => {
       try {
@@ -2656,121 +2340,20 @@ const initializeSocketIO = (server) => {
       }
     });
 
-    // 📊 STATUS SYNC: Handle request for current contact statuses (when app comes to foreground)
-    socket.on('request_contacts_status', async (data) => {
+    // 📊 STATUS SYNC: the app came to the foreground and wants everyone's current status
+    socket.on('request_contacts_status', async () => {
       try {
-        console.log(`📊 [STATUS SYNC] Contact status request from ${userName} (${userId})`);
-        console.log(`📊 [STATUS SYNC] Request reason: ${data?.reason || 'unknown'}`);
-        
-        // CRITICAL FIX: Get contacts from BOTH old contacts array AND new Friends collection
-        const user = await User.findById(socket.user.id).select('contacts');
-        
-        // Get contact IDs from old contacts array
-        const contactIds = user?.contacts || [];
-        console.log(`📊 [STATUS SYNC] Old contacts array: ${contactIds.length} contacts`);
-        
-        // Get friend IDs from NEW Friends collection (bidirectional)
-        const friendDocs1 = await Friend.find({
-          userId: userId,
-          status: 'accepted',
-          isDeleted: false
-        }).select('friendUserId');
-        
-        const friendDocs2 = await Friend.find({
-          friendUserId: userId,
-          status: 'accepted',
-          isDeleted: false
-        }).select('userId');
-        
-        const friendUserIds = [
-          ...friendDocs1.map(f => f.friendUserId),
-          ...friendDocs2.map(f => f.userId)
-        ];
-        
-        console.log(`📊 [STATUS SYNC] Friends collection: ${friendUserIds.length} friends`);
-        console.log(`📊 [STATUS SYNC] Friend userIds:`, friendUserIds);
-        
-        // Convert friend userIds to ObjectIds
-        const friendUsers = await User.find({ userId: { $in: friendUserIds } }).select('_id');
-        const friendObjectIds = friendUsers.map(u => u._id);
-        
-        console.log(`📊 [STATUS SYNC] Converted to ${friendObjectIds.length} ObjectIds`);
-        
-        // Merge contacts and friends (remove duplicates)
-        const allContactIds = [...new Set([...contactIds.map(id => id.toString()), ...friendObjectIds.map(id => id.toString())])];
-        
-        console.log(`📊 [STATUS SYNC] Total unique contacts+friends: ${allContactIds.length}`);
-        
-        if (allContactIds.length === 0) {
-          console.log(`⚠️ [STATUS SYNC] User has no contacts or friends`);
-          socket.emit('contacts_status_sync', { contacts: [] });
-          return;
-        }
-        
-        // Fetch current status of all contacts AND friends
-        let contacts = await User.find(
-          { _id: { $in: allContactIds } },
-          'userId name phoneNumber status customStatus statusUntil statusChangedAt isOnline lastSeen statusLocation mainStatus subStatus mainDuration subDuration mainDurationLabel subDurationLabel mainStartTime mainEndTime subStartTime subEndTime'
-        );
-        
-        contacts = await Promise.all(contacts.map(contact => StatusPrivacy.projectStatusForViewer(contact, socket.user.id)));
-        console.log(`📊 [STATUS SYNC] Fetched ${contacts.length} user records from database`);
-        console.log(`📊 [STATUS SYNC] Sending status for ${contacts.length} contacts+friends to ${userName}`);
-        
-        // Log sample statuses for debugging
-        if (contacts.length > 0) {
-          console.log(`📊 [STATUS SYNC] Sample contact statuses:`);
-          contacts.slice(0, 3).forEach(c => {
-            console.log(`   - ${c.name}: status="${c.status}", mainStatus="${c.mainStatus}"`);
-          });
-        }
-        
-        // Send current status of all contacts
-        socket.emit('contacts_status_sync', {
-          contacts: contacts.map(contact => ({
-            contactId: contact._id,
-            userId: contact.userId,
-            phoneNumber: contact.phoneNumber,
-            name: contact.name,
-            status: contact.status,
-            customStatus: contact.customStatus,
-            statusUntil: contact.statusUntil,
-            statusChangedAt: contact.statusChangedAt,
-            statusWithheld: contact.statusWithheld === true,
-            isOnline: contact.isOnline,
-            lastSeen: contact.lastSeen,
-            statusLocation: contact.statusLocation,
-            // Hierarchical status fields
-            mainStatus: contact.mainStatus,
-            subStatus: contact.subStatus,
-            mainDuration: contact.mainDuration,
-            subDuration: contact.subDuration,
-            mainDurationLabel: contact.mainDurationLabel,
-            subDurationLabel: contact.subDurationLabel,
-            mainStartTime: contact.mainStartTime,
-            mainEndTime: contact.mainEndTime,
-            subStartTime: contact.subStartTime,
-            subEndTime: contact.subEndTime
-          })),
-          timestamp: new Date().toISOString()
-        });
-        
-        console.log(`✅ [STATUS SYNC] Status sync completed for ${userName} - sent ${contacts.length} statuses`);
-        
+        const me = await User.findById(socket.user.id).select('userId phoneNumber contacts').lean();
+        socket.emit('contacts_status_sync', { contacts: me ? await statusSnapshotFor(me) : [], timestamp: new Date().toISOString() });
       } catch (error) {
-        console.error(`❌ [STATUS SYNC] Error syncing contact statuses for ${userName}:`, error);
-        socket.emit('contacts_status_sync', { 
-          contacts: [], 
-          error: error.message 
-        });
+        console.error('❌ [STATUS] Could not sync statuses:', error.message);
+        socket.emit('contacts_status_sync', { contacts: [], error: 'Could not load statuses' });
       }
     });
 
     // 📍 LOCATION TRACKING: Handle real-time location updates from Map Tab
     socket.on('location:update', async (locationData) => {
       try {
-        console.log(`📍 [LOCATION] Location update received from ${userName} (${userId}):`, locationData);
-        
         const { latitude, longitude, timestamp, recipientIds, speed } = locationData;
         
         // Validate coordinates (Number.isFinite so 0 is a valid coordinate)
@@ -2797,8 +2380,6 @@ const initializeSocketIO = (server) => {
         };
         
         await user.save();
-        console.log(`✅ [LOCATION] Location saved for ${userName}: ${latitude.toFixed(4)}, ${longitude.toFixed(4)}`);
-        
         // PHASE 1 FIX #2: Targeted broadcasting - only to active sharing recipients
         const locationUpdateData = {
           userId: userId,
@@ -2810,35 +2391,18 @@ const initializeSocketIO = (server) => {
           speed: speed || 0 // PHASE 2 FIX #2: Include speed for adaptive intervals
         };
         
-        let broadcastCount = 0;
-        
-        // Dedupe and cap client-supplied recipients so one packet cannot fan
-        // out unboundedly; non-string ids cannot reach the socket map anyway.
-        const targetIds = Array.isArray(recipientIds)
-          ? [...new Set(recipientIds.filter(id => typeof id === 'string' && id))].slice(0, 500)
-          : [];
-
-        if (targetIds.length > 0) {
-          // TARGETED BROADCASTING: Only send to specified recipients
-          console.log(`📡 [LOCATION] Targeted broadcast to ${targetIds.length} active recipient(s)`);
-
-          targetIds.forEach(recipientId => {
-            const recipientSocket = userSockets.get(recipientId);
-            if (recipientSocket) {
-              recipientSocket.emit('location:friend_update', locationUpdateData);
-              broadcastCount++;
-              console.log(`  ✅ Sent to ${recipientId}`);
-            } else {
-              console.log(`  ⚠️ ${recipientId} not connected`);
-            }
-          });
-          
-          console.log(`📡 [LOCATION] Location broadcasted to ${broadcastCount}/${targetIds.length} active recipient(s)`);
-        } else {
-          // FALLBACK: No active sessions - don't broadcast
-          console.log(`📡 [LOCATION] No active sharing sessions - location not broadcasted`);
+        // Only people with a share that is still running get the position, whatever list the phone sends.
+        const asked = Array.isArray(recipientIds) ? recipientIds.filter(id => typeof id === 'string') : [];
+        if (asked.length > 0) {
+          const settings = await LocationSettings.findOne({ userId: user._id });
+          const sharingWith = settings ? settings.runningShares() : [];
+          const recipients = sharingWith.length
+            ? await User.find({ _id: { $in: sharingWith }, userId: { $in: asked.slice(0, 500) } }).select('userId').lean()
+            : [];
+          recipients.forEach(recipient =>
+            connectedSockets(recipient.userId).forEach(target => target.emit('location:friend_update', locationUpdateData)));
         }
-        
+
         // 📍 MEETUP TRACKING: fan out to accepted participants of each meetup
         // the sender included in `meetupIds`. Server re-verifies membership —
         // clients can't widen their audience by forging the list.
@@ -3165,327 +2729,88 @@ const broadcastToUser = (userId, event, data, options = {}) => {
   }
 };
 
-// ✅ FIX Bug #9: Cache for privacy check results to avoid repeated DB queries
-const privacyCheckCache = new Map(); // Key: `${statusUserId}_${viewerUserId}`, Value: { canSee: boolean, timestamp: number }
-const PRIVACY_CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+/** A stored notice (it survives a phone that is off) plus a push. */
+const notifyMissedCall = async ({ callId, callType, callerId, callerName, receiverId }) => {
+  const name = callerName || 'Unknown';
+  const data = { type: 'missed_call', callId, callerId, callerName: name, callType };
+  await Notification.create({
+    userId: receiverId, type: 'call_missed', fromUserId: callerId, message: `Missed ${callType} call from ${name}`, data,
+  }).catch(error => console.error('❌ [CALL] Missed call was not stored:', error.message));
+  await fcmNotificationService.sendVisibleNotification(receiverId, {
+    title: `Missed ${callType} call`, body: `You missed a ${callType} call from ${name}`,
+    channelId: 'syncup-general-channel', sound: 'default', data,
+  }).catch(error => console.error('❌ [CALL] Missed call push failed:', error.message));
+};
 
-/**
- * Broadcast status update to all users who have this user in their contacts
- * @param {Object} user - User who updated their status
- * @param {Object} statusData - New status data
- * @param {Object} validatedPrivacySettings - Server-validated privacy settings (optional)
- */
-const broadcastStatusUpdate = async (user, statusData, validatedPrivacySettings = null) => {
+const STATUS_FIELDS = 'userId name phoneNumber contacts status customStatus statusUntil statusChangedAt isOnline lastSeen statusLocation ' +
+  'mainStatus subStatus mainDuration subDuration mainDurationLabel subDurationLabel mainStartTime mainEndTime subStartTime subEndTime statusDoor statusTogether';
+
+const connectedSockets = (userId) => {
+  const all = userSocketSets.get(String(userId));
+  const sockets = all && all.size ? [...all] : [userSockets.get(String(userId))];
+  return sockets.filter(socket => socket && socket.connected);
+};
+
+/** What one person receives about another. Someone who may not see the status gets an empty one, never an old one. */
+const statusFor = (person, access, knowsNumber) => ({
+  contactId: person._id,
+  userId: person.userId,
+  name: person.name,
+  ...(knowsNumber ? { phoneNumber: person.phoneNumber } : {}),
+  ...StatusPrivacy.statusForViewer(person, access),
+});
+
+const sendStatus = async (user, toHidden) => {
   try {
-    const userIdString = user._id.toString();
-    
-    console.log(`🔍 Finding users to notify for status update from ${user.name} (${userIdString})`);
-    console.log(`📊 Current userContactsMap has ${userContactsMap.size} entries`);
-    console.log(`🔌 Current userSockets has ${userSockets.size} connected users`);
-    
-    // Use cached contacts if available for better performance
-    let usersToNotify = [];
-    
-    // ✅ FIX Bug #1: userContactsMap is keyed by userId strings, but contacts inside
-    // the Set are MongoDB ObjectId strings. We need to check BOTH the ObjectId AND
-    // also look up by userId in case the cache was built differently.
-    // Additionally, the cache key (recipientId) is a userId string, so we must
-    // look up the recipient's socket by userId (which is correct).
-    for (const [recipientId, contacts] of userContactsMap.entries()) {
-      // contacts Set contains MongoDB ObjectId strings of the recipient's contacts
-      if (contacts.has(userIdString)) {
-        console.log(`✅ [CACHE] User ${recipientId} has ${user.name} (ObjectId: ${userIdString}) in contacts`);
-        usersToNotify.push(recipientId);
-      }
+    // Read what was saved, so every kind of change (by hand, a routine, expiry, an admin) sends the same thing.
+    const id = user?._id || user;
+    const owner = await User.findOne(mongoose.isValidObjectId(id) ? { _id: id } : { userId: String(id) }).select(STATUS_FIELDS).lean();
+    if (!owner) return;
+    const audience = await StatusPrivacy.audienceOf(owner);
+    // Their own other devices follow along too.
+    audience.push({ userId: owner.userId, see: true, place: true, knowsNumber: true });
+    for (const viewer of audience) {
+      if (!viewer.see && !toHidden) continue;
+      const sockets = connectedSockets(viewer.userId);
+      if (!sockets.length) continue;
+      const payload = { ...statusFor(owner, viewer, viewer.knowsNumber), timestamp: new Date().toISOString() };
+      sockets.forEach(socket => socket.emit('contact_status_update', payload));
     }
-    
-    console.log(`📋 Found ${usersToNotify.length} users from cache (keyed by userId, contacts by ObjectId)`);
-    
-    // Always also check database to ensure we don't miss anyone
-    // (in case cache is incomplete or stale)
-    try {
-      console.log(`🔍 Querying database for users who have ${userIdString} in their contacts, appConnections, or Friends...`);
-      
-      // Query for contacts, appConnections, AND Friends (NEW)
-      const dbUsers = await User.find({
-        $or: [
-          { contacts: user._id },
-          { 'appConnections.userId': user.userId }
-        ]
-      }, '_id name phoneNumber contacts appConnections');
-      
-      // ALSO check Friends collection (NEW SYSTEM) - BIDIRECTIONAL
-      // Friend is already imported at the top of the file
-      
-      // Find users who have THIS user as their friend (friendUserId = user.userId)
-      const friendUsers1 = await Friend.find({
-        friendUserId: user.userId,
-        status: 'accepted',
-        isDeleted: false
-      }).distinct('userId');
-      
-      // ALSO find users who THIS user has as friends (userId = user.userId)
-      // Because friendships should be bidirectional
-      const friendUsers2 = await Friend.find({
-        userId: user.userId,
-        status: 'accepted',
-        isDeleted: false
-      }).distinct('friendUserId');
-      
-      // Merge both directions
-      const friendUsers = [...new Set([...friendUsers1, ...friendUsers2])];
-      
-      console.log(`👥 Found ${friendUsers1.length} users who have ${user.name} as friend`);
-      console.log(`👥 Found ${friendUsers2.length} users who ${user.name} has as friends`);
-      console.log(`👥 Total unique friends: ${friendUsers.length}`);
-      
-      console.log(`🔍 Database query: User.find({ $or: [{ contacts: ${user._id} }, { 'appConnections.userId': '${user.userId}' }] })`);
-      console.log(`🔍 Raw database results:`, dbUsers.map(u => ({
-        id: u._id.toString(),
-        name: u.name,
-        phone: u.phoneNumber,
-        contactsCount: u.contacts?.length || 0,
-        appConnectionsCount: u.appConnections?.length || 0,
-        hasTargetUserInContacts: u.contacts?.some(c => c.toString() === userIdString),
-        hasTargetUserInAppConnections: u.appConnections?.some(ac => ac.userId === user.userId)
-      })));
-      
-      const dbUserIds = dbUsers.map(u => u._id.toString());
-      
-      console.log(`📋 Found ${dbUserIds.length} users from database:`, dbUserIds);
-      
-      // Convert friendUsers (userId strings) to MongoDB ObjectIds for consistency
-      // User is already imported at the top of the file
-      const friendUserDocs = await User.find({ userId: { $in: friendUsers } }).select('_id');
-      const friendUserObjectIds = friendUserDocs.map(u => u._id.toString());
-      
-      console.log(`👥 Converted ${friendUsers.length} friend userIds to ${friendUserObjectIds.length} ObjectIds`);
-      
-      // ✅ FIX Bug #1 (continued): dbUserIds and friendUserObjectIds are MongoDB ObjectId strings.
-      // But usersToNotify from cache are userId strings. We need a UNIFIED list of ObjectId strings
-      // for the batch User.find() lookup below. Cache results (userId strings) need to be converted.
-      // Collect all userId strings from cache hits for conversion
-      const cacheHitUserIds = usersToNotify; // These are userId strings from userContactsMap keys
-      
-      // Convert cache-hit userId strings to ObjectId strings
-      let cacheHitObjectIds = [];
-      if (cacheHitUserIds.length > 0) {
-        const cacheHitUsers = await User.find({ userId: { $in: cacheHitUserIds } }).select('_id').lean();
-        cacheHitObjectIds = cacheHitUsers.map(u => u._id.toString());
-        console.log(`📋 Converted ${cacheHitUserIds.length} cache-hit userIds to ${cacheHitObjectIds.length} ObjectIds`);
-      }
-      
-      // Merge ALL sources as ObjectId strings (remove duplicates)
-      const allUsersToNotify = [...new Set([...cacheHitObjectIds, ...dbUserIds, ...friendUserObjectIds])];
-      usersToNotify = allUsersToNotify;
-
-      console.log(`📋 Total unique users to notify: ${usersToNotify.length}`);
-    } catch (dbError) {
-      console.error('❌ Error querying database for contacts:', dbError);
-      // ✅ FIX: If the DB query failed before we could convert cache-hit userId
-      // strings to ObjectIds, usersToNotify still contains UUID strings (e.g.
-      // '38283786-efcf-45bf-9f8b-42c3122857b5'). These CANNOT be used in
-      // `{ _id: { $in: [...] } }` queries — Mongoose throws a BSONError
-      // because they're not 24-char hex ObjectIds. Attempt the conversion
-      // here so the broadcast still works; if that also fails, clear the
-      // list to avoid crashing the server.
-      try {
-        const cacheHitUsers = await User.find({ userId: { $in: usersToNotify } }).select('_id').lean();
-        usersToNotify = cacheHitUsers.map(u => u._id.toString());
-        console.log(`📋 Recovered ${usersToNotify.length} users from cache after DB error`);
-      } catch (recoveryErr) {
-        console.error('❌ Could not recover cache users after DB error, clearing notify list:', recoveryErr.message);
-        usersToNotify = [];
-      }
-    }
-    
-    console.log(`📢 Broadcasting status update for ${user.name} to ${usersToNotify.length} users`);
-    
-    // 🔒 PRIVACY CHECK: Filter users based on privacy settings
-    console.log(`🔒 Checking privacy settings for status broadcast...`);
-    console.log(`🔒 Status user details: ID=${userIdString}, Name=${user.name}, Phone=${user.phoneNumber}`);
-    
-    // ✅ FIX Bug #4: Use validated privacy settings if provided (already checked server-side)
-    let authorizedUsers = [];
-    
-    if (validatedPrivacySettings) {
-      console.log(`🔒 Using PRE-VALIDATED privacy settings from server:`, validatedPrivacySettings);
-      
-      // Fast path: Use validated settings without additional DB queries
-      const { visibility, allowedGroups, allowedContacts } = validatedPrivacySettings;
-      
-      if (visibility === 'public') {
-        // Everyone can see
-        authorizedUsers = usersToNotify;
-        console.log(`✅ PUBLIC visibility - all ${usersToNotify.length} users authorized`);
-      } else if (visibility === 'selected_groups') {
-        // Only users in allowed groups
-        console.log(`🔒 Filtering by selected_groups: ${allowedGroups.length} groups`);
-        for (const recipientId of usersToNotify) {
-          const isInGroup = await StatusPrivacy.isUserInAllowedGroups(recipientId, allowedGroups);
-          if (isInGroup) {
-            authorizedUsers.push(recipientId);
-          }
-        }
-        console.log(`✅ ${authorizedUsers.length}/${usersToNotify.length} users in allowed groups`);
-      } else if (visibility === 'custom_list') {
-        // Only specific allowed contacts
-        console.log(`🔒 Filtering by custom_list: ${allowedContacts.length} contacts`);
-        const allowedContactStrings = allowedContacts.map(id => id.toString());
-        authorizedUsers = usersToNotify.filter(recipientId => 
-          allowedContactStrings.includes(recipientId.toString())
-        );
-        console.log(`✅ ${authorizedUsers.length}/${usersToNotify.length} users in custom list`);
-      } else if (visibility === 'selected_friends') {
-        // Only specific allowed friends from Friend model
-        console.log(`🔒 Filtering by selected_friends: ${allowedContacts.length} friends`);
-        // allowedContacts in this context contains friend userIds
-        for (const recipientId of usersToNotify) {
-          const recipient = await User.findById(recipientId).select('userId');
-          if (recipient && allowedContacts.includes(recipient.userId)) {
-            authorizedUsers.push(recipientId);
-          }
-        }
-        console.log(`✅ ${authorizedUsers.length}/${usersToNotify.length} users in selected friends list`);
-      } else if (visibility === 'contacts_only' || visibility === 'app_connections_only' || visibility === 'friends') {
-        // ✅ FIX Bug 2: Recipients in usersToNotify were already found via Friend DB query —
-        // they ARE friends/contacts of this user. Authorizing them directly avoids the slow
-        // per-user canUserSeeStatus() call that was blocking all broadcasts.
-        authorizedUsers = usersToNotify;
-        console.log(`✅ ${authorizedUsers.length}/${usersToNotify.length} users authorized (all are verified friends/contacts)`);
-      }
-    } else {
-      // Legacy path: Full privacy check for each recipient (slower)
-      console.log(`⚠️ No validated privacy settings - performing full privacy checks`);
-      
-      for (const recipientId of usersToNotify) {
-        try {
-          const cacheKey = `${userIdString}_${recipientId}`;
-          const cached = privacyCheckCache.get(cacheKey);
-          
-          let canSeeStatus;
-          if (cached && (Date.now() - cached.timestamp) < PRIVACY_CACHE_TTL) {
-            canSeeStatus = cached.canSee;
-          } else {
-            canSeeStatus = await StatusPrivacy.canUserSeeStatus(userIdString, recipientId);
-            privacyCheckCache.set(cacheKey, { canSee: canSeeStatus, timestamp: Date.now() });
-          }
-          
-          if (canSeeStatus) {
-            authorizedUsers.push(recipientId);
-          }
-        } catch (privacyError) {
-          console.error(`❌ Error checking privacy for user ${recipientId}:`, privacyError);
-          // On error, deny access for safety
-        }
-      }
-    }
-    
-    console.log(`🔒 Privacy filtering: ${usersToNotify.length} potential recipients → ${authorizedUsers.length} authorized recipients`);
-
-    // ✅ FIX: Filter out any values that aren't valid 24-char hex ObjectId strings.
-    // UUIDs (e.g. '38283786-efcf-45bf-9f8b-42c3122857b5') or other non-ObjectId
-    // strings in authorizedUsers would cause a BSONError in the $in query below,
-    // crashing the entire status broadcast.
-    const validObjectIdPattern = /^[0-9a-fA-F]{24}$/;
-    authorizedUsers = authorizedUsers.filter(id => validObjectIdPattern.test(id.toString()));
-    if (authorizedUsers.length === 0) {
-      console.log(`⚠️ No valid ObjectId recipients after filtering, skipping broadcast`);
-      return 0;
-    }
-
-    // PERF FIX: Batch lookup all authorized recipients in ONE query instead of N+1 findById calls
-    let successfulBroadcasts = 0;
-
-    if (authorizedUsers.length > 0) {
-      // Single batch query to get userId for all authorized recipients
-      const recipientDocs = await User.find(
-        { _id: { $in: authorizedUsers } },
-        'userId name phoneNumber'
-      ).lean();
-      
-      console.log(`📋 Batch lookup: found ${recipientDocs.length}/${authorizedUsers.length} recipient docs`);
-      
-      // Build the status payload once (shared across all recipients)
-      const statusUpdateData = {
-        contactId: user._id,
-        userId: user.userId,
-        phoneNumber: user.phoneNumber,
-        name: user.name,
-        status: statusData.status,
-        customStatus: statusData.customStatus,
-        statusUntil: statusData.statusUntil,
-        statusChangedAt: user.statusChangedAt,
-        statusWithheld: false,
-        mainStartTime: user.mainStartTime,
-        subStartTime: user.subStartTime,
-        location: statusData.statusLocation?.placeName || '',
-        isOnline: user.isOnline || false,
-        lastSeen: user.lastSeen || new Date(),
-        mainStatus: statusData.mainStatus || statusData.status,
-        mainDuration: statusData.mainDuration,
-        mainDurationLabel: statusData.mainDurationLabel,
-        mainEndTime: statusData.mainEndTime,
-        subStatus: statusData.subStatus,
-        subDuration: statusData.subDuration,
-        subDurationLabel: statusData.subDurationLabel,
-        subEndTime: statusData.subEndTime,
-        timestamp: new Date().toISOString()
-      };
-      
-      // Attach location once
-      if (statusData.statusLocation && statusData.statusLocation.placeName &&
-          statusData.statusLocation.placeName.trim() !== '') {
-        statusUpdateData.statusLocation = statusData.statusLocation;
-        statusUpdateData.location = statusData.statusLocation.placeName;
-      } else if (user.statusLocation && user.statusLocation.placeName &&
-                 user.statusLocation.placeName.trim() !== '') {
-        statusUpdateData.statusLocation = user.statusLocation;
-        statusUpdateData.location = user.statusLocation.placeName;
-      }
-      
-      for (const recipient of recipientDocs) {
-        if (!recipient.userId) {
-          console.log(`❌ Recipient ${recipient.name} has no userId field - skipping`);
-          continue;
-        }
-        
-        const recipientSocket = userSockets.get(recipient.userId);
-        if (recipientSocket && recipientSocket.connected) {
-          // ✅ FIX Bug #6: Only emit ONE event per recipient to avoid triple processing on frontend
-          // Frontend listens for contact_status_update as the primary status event
-          recipientSocket.emit('contact_status_update', statusUpdateData);
-          successfulBroadcasts++;
-        }
-      }
-    }
-    
-    console.log(`📊 Successfully broadcast to ${successfulBroadcasts}/${authorizedUsers.length} authorized users`);
-    
   } catch (error) {
-    console.error('❌ Error broadcasting status update:', error);
+    // Nothing is sent when it can't be checked.
+    console.error('❌ [STATUS] Could not send a status update:', error.message);
   }
 };
 
-/**
- * Update a user's contacts cache when they add or remove contacts
- * @param {string} userId - MongoDB ObjectId of the user
- */
-const refreshUserContacts = async (userId) => {
-  try {
-    const userIdString = userId.toString();
-    if (!userSockets.has(userIdString)) {
-      return; // User not connected, no need to update cache
-    }
-    
-    const user = await User.findById(userId);
-    if (user && user.contacts) {
-      userContactsMap.set(userIdString, new Set(user.contacts.map(id => id.toString())));
-      console.log(`Refreshed contacts cache for user ${userIdString}`);
-    }
-  } catch (error) {
-    console.error('Error refreshing user contacts cache:', error);
-  }
+/** Send someone's saved status to everyone who may see it. Takes the user, or their id. */
+const broadcastStatusUpdate = (user) => sendStatus(user, false);
+
+/** After a privacy change, a block or a removal: also clear it from the people who may no longer see it. */
+const refreshStatusAudience = (user) => sendStatus(user, true);
+
+const sendPresence = async (owner, isOnline) => {
+  const audience = await StatusPrivacy.audienceOf(owner);
+  const payload = { userId: owner.userId, isOnline, lastSeen: new Date() };
+  audience.filter(viewer => viewer.see).forEach(viewer =>
+    connectedSockets(viewer.userId).forEach(socket => socket.emit('contact_online_status', payload)));
+};
+
+/** The statuses of everyone on this person's list, as they may see them. */
+const statusSnapshotFor = async (me) => {
+  const rows = await Friend.find({
+    $or: [{ userId: me.userId }, { friendUserId: me.userId }], status: 'accepted', isDeleted: false,
+  }).select('userId friendUserId isDeviceContact').lean();
+  const saved = new Set(rows.filter(row => row.userId === me.userId && row.isDeviceContact).map(row => row.friendUserId));
+  const older = new Set((me.contacts || []).map(String));
+  const people = await User.find({
+    userId: { $ne: me.userId },
+    $or: [
+      { userId: { $in: rows.map(row => (row.userId === me.userId ? row.friendUserId : row.userId)) } },
+      { _id: { $in: me.contacts || [] } },
+    ],
+  }).select(STATUS_FIELDS).limit(500).lean();
+  const access = await StatusPrivacy.accessFor(people, [me]);
+  return people.map(person => statusFor(person, access(person, me), saved.has(person.userId) || older.has(String(person._id))));
 };
 
 /**
@@ -3578,7 +2903,7 @@ const broadcastToAll = (event, data) => {
 module.exports = {
   initializeSocketIO,
   broadcastStatusUpdate,
-  refreshUserContacts,
+  refreshStatusAudience,
   broadcastToUser,
   broadcastToAll, // ✅ FIX: Export broadcastToAll function
   broadcastSystemAnnouncement,

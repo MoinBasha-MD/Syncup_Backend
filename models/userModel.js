@@ -127,6 +127,14 @@ const userSchema = mongoose.Schema(
       type: Date,
       default: null
     },
+    // How friends may reach them during the running status (see the app's statusDoor.ts). Null: not chosen.
+    statusDoor: {
+      type: String,
+      enum: ['open', 'knock', 'closed', null],
+      default: null
+    },
+    // Friends sharing this status with them ("studying together"), by userId
+    statusTogether: { type: [String], default: [] },
     // Primary Time tracking
     primaryTimeProfileId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -282,6 +290,11 @@ const userSchema = mongoose.Schema(
     },
     // Global discovery fields
     isPublic: {
+      type: Boolean,
+      default: false
+    },
+    // "Messages from anyone": people who are not friends or contacts may write too (services/whoMayWrite.js)
+    openToMessages: {
       type: Boolean,
       default: false
     },
@@ -479,7 +492,7 @@ const userSchema = mongoose.Schema(
 );
 
 userSchema.pre('save', function trackStatusChange() {
-  const fields = ['status', 'customStatus', 'mainStatus', 'subStatus', 'statusUntil', 'mainEndTime', 'subEndTime', 'mainDuration', 'subDuration', 'statusLocation.placeName'];
+  const fields = ['status', 'customStatus', 'mainStatus', 'subStatus', 'statusUntil', 'mainEndTime', 'subEndTime', 'mainDuration', 'subDuration', 'statusLocation.placeName', 'statusDoor'];
   if (fields.some(field => this.isModified(field))) this.statusChangedAt = new Date();
 });
 

@@ -40,21 +40,21 @@ exports.getPublicProfile = async (req, res) => {
     if (isUUID) {
       // UUID format - search by userId field
       user = await User.findOne({ userId }).select(
-        'userId name username profileImage bio isOnline lastSeen following isPublic'
+        'userId name username profileImage bio isOnline lastSeen following isPublic openToMessages'
       );
     } else if (isObjectId) {
       // MongoDB ObjectId format - search by _id
       user = await User.findById(userId).select(
-        'userId name username profileImage bio isOnline lastSeen following isPublic'
+        'userId name username profileImage bio isOnline lastSeen following isPublic openToMessages'
       );
     } else {
       // Try both methods as fallback
       user = await User.findOne({ userId }).select(
-        'userId name username profileImage bio isOnline lastSeen following isPublic'
+        'userId name username profileImage bio isOnline lastSeen following isPublic openToMessages'
       );
       if (!user) {
         user = await User.findById(userId).select(
-          'userId name username profileImage bio isOnline lastSeen following isPublic'
+          'userId name username profileImage bio isOnline lastSeen following isPublic openToMessages'
         ).catch(() => null); // Catch casting errors
       }
     }
@@ -207,6 +207,7 @@ exports.getPublicProfile = async (req, res) => {
       mutualCount,
       isFollowing: !!isFollowing,
       isFriend,
+      canMessage: isFriend || user.openToMessages === true,
       canSendRequest,
       hasPendingRequest,
       hasReceivedRequest,
@@ -227,11 +228,12 @@ exports.getPublicProfile = async (req, res) => {
       const posts = await FeedPost.find(postQuery)
         .sort({ createdAt: -1 })
         .limit(50)
-        .select('_id media type caption likes comments createdAt privacy');
+        .select('_id media type caption _captionEncrypted likes comments createdAt privacy');
       
       console.log(`📸 [PROFILE] Found ${posts.length} posts`);
       
       // Transform posts to match frontend format
+      posts.forEach(post => post.decrypt()); // captions of older posts are stored encrypted
       const transformedPosts = posts.map(post => ({
         _id: post._id,
         imageUrl: post.media && post.media.length > 0 && post.media[0].type === 'photo' ? post.media[0].url : null,

@@ -63,11 +63,7 @@ class SchedulerRunner {
       for (const statusUpdate of processedStatuses) {
         if (statusUpdate) {
           try {
-            await broadcastStatusUpdate(statusUpdate.userId, {
-              status: statusUpdate.status,
-              customStatus: statusUpdate.customStatus,
-              statusUntil: statusUpdate.statusUntil
-            });
+            await broadcastStatusUpdate(statusUpdate.userId);
             broadcastCount++;
           } catch (broadcastError) {
             console.error(`Error broadcasting status update for user ${statusUpdate.userId}:`, broadcastError);

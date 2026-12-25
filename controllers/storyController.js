@@ -9,11 +9,7 @@ const canAccessStory = async (storyId, userId) => {
   const story = await Story.findById(storyId).select('userId');
   if (!story) return null;
   if (String(story.userId) === String(userId)) return story;
-  const [forward, reverse] = await Promise.all([
-    Friend.areFriends(userId, story.userId),
-    Friend.areFriends(story.userId, userId),
-  ]);
-  return forward || reverse ? story : null;
+  return (await Friend.areConnected(userId, story.userId)) ? story : null;
 };
 
 class StoryController {

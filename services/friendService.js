@@ -57,9 +57,9 @@ class FriendService {
       // Fetch fresh user data: profileImage + live status fields
       const viewer = await User.findOne({ userId }).select('_id');
       const rawUserData = await User.find({ userId: { $in: friendUserIds } })
-        .select('userId profileImage mainStatus customStatus statusUntil statusChangedAt mainDuration mainDurationLabel mainStartTime mainEndTime subStatus subDuration subDurationLabel subStartTime subEndTime statusLocation')
+        .select('userId name username isOnline lastSeen profileImage mainStatus customStatus statusUntil statusChangedAt mainDuration mainDurationLabel mainStartTime mainEndTime subStatus subDuration subDurationLabel subStartTime subEndTime statusLocation statusDoor statusTogether')
         .lean();
-      const freshUserData = await Promise.all(rawUserData.map(user => StatusPrivacy.projectStatusForViewer(user, viewer?._id)));
+      const freshUserData = await StatusPrivacy.projectStatusesForViewer(rawUserData, viewer?._id);
       
       // Create a map for quick lookup
       const userDataMap = new Map(freshUserData.map(u => [u.userId, u]));
@@ -78,11 +78,12 @@ class FriendService {
           : null;
         return {
           friendUserId: friend.friendUserId,
-          name: friend.cachedData.name,
-          profileImage: freshUser.profileImage || friend.cachedData.profileImage,
-          username: friend.cachedData.username,
-          isOnline: friend.cachedData.isOnline,
-          lastSeen: friend.cachedData.lastSeen,
+          // The person themselves first; the copy kept with the friendship may be years old.
+          name: freshUser.name || friend.cachedData?.name || '',
+          profileImage: freshUser.profileImage || friend.cachedData?.profileImage,
+          username: freshUser.username || friend.cachedData?.username,
+          isOnline: freshUser.isOnline === true,
+          lastSeen: freshUser.lastSeen || friend.cachedData?.lastSeen,
           source: friend.source,
           status: friend.status, // Friendship status (accepted/pending)
           mainStatus: liveMainStatus, // Live activity status from User model
@@ -99,6 +100,9 @@ class FriendService {
           subEndTime: freshUser.subEndTime || null,
           subDuration: freshUser.subDuration || 0,
           subDurationLabel: freshUser.subDurationLabel || '',
+          statusDoor: freshUser.statusDoor || null,
+          statusTogether: freshUser.statusTogether || [],
+          togetherCount: freshUser.togetherCount || 0,
           location: freshUser.statusLocation?.placeName || '',
           addedAt: friend.addedAt,
           isDeviceContact: friend.isDeviceContact,
@@ -848,6 +852,11 @@ class FriendService {
       
       // Soft delete all friendship records
       await Promise.all(friendships.map(f => f.remove()));
+
+      // Clear the status each of them still has of the other.
+      const { refreshStatusAudience } = require('../socketManager');
+      refreshStatusAudience(userId);
+      refreshStatusAudience(friendUserId);
       
       console.log(`✅ [FRIEND SERVICE] Friend removed successfully`);
       
@@ -1042,6 +1051,9 @@ class FriendService {
             console.log(`   - Keeping isDeviceContact: ${existingFriendship.isDeviceContact}`);
           }
         } else {
+          // Someone they removed stays removed, even while the number is still in the phone.
+          if (await Friend.exists({ userId, friendUserId: registeredUser.userId, isDeleted: true })) continue;
+
           // Create new friendship (auto-accepted for device contacts)
           // ✅ FIX: Use upsert to avoid duplicate key error
           await Friend.findOneAndUpdate(

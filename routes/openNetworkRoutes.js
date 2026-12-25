@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { protect } = require('../middleware/authMiddleware');
+const { perPerson } = require('../middleware/rateLimiter');
 const OpenNetworkProfile = require('../models/OpenNetworkProfile');
 const { getReputation } = require('../controllers/rippleTrustController');
 const {
@@ -25,6 +26,9 @@ const {
   addLiveReactions,
 } = require('../controllers/liveSessionController');
 const {
+  setAround,
+  clearAround,
+  sayYes,
   updatePersona,
   updatePresence,
   listPeople,
@@ -111,13 +115,16 @@ router.get('/users/:userId/reputation', getReputation);
 // People layer — persona, presence, discovery.
 router.patch('/profile', updatePersona);
 router.post('/presence', updatePresence);
+router.put('/around', setAround);
+router.delete('/around', clearAround);
+router.post('/around/:userId/yes', perPerson(60, 60, 'That was a lot of people in one hour. Try again in a while.'), sayYes);
 router.get('/people', listPeople);
 router.get('/people/heat', peopleHeat);
 router.get('/people/:userId', getPerson);
 router.get('/badges', getBadges);
 
 // Connect requests — request first, accepted opens an ON chat.
-router.post('/connections', createConnection);
+router.post('/connections', perPerson(30, 60, 'You sent a lot of requests just now. Try again in a while.'), createConnection);
 router.get('/connections', listConnections);
 router.post('/connections/:id/accept', acceptConnectionEndpoint);
 router.post('/connections/:id/decline', declineConnection);

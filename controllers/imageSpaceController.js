@@ -9,11 +9,7 @@ const canWriteToSpace = async (senderId, receiverId, chatId) => {
   if (await ImageSpace.exists({ chatId })) return true;
   const blockStatus = await Block.isMutuallyBlocked(senderId, receiverId);
   if (blockStatus.anyBlocked) return false;
-  const [forward, reverse] = await Promise.all([
-    Friend.areFriends(senderId, receiverId),
-    Friend.areFriends(receiverId, senderId),
-  ]);
-  return forward || reverse;
+  return Friend.areConnected(senderId, receiverId);
 };
 
 // Upload image to Your Space

@@ -40,7 +40,7 @@ const loadRipple = async (req) => {
 };
 
 const isManager = (ripple, member, userId) =>
-  ripple.hostUserId === userId || (member && MANAGER_ROLES.includes(member.role));
+  ripple.hostUserId === userId || (member?.status === 'approved' && MANAGER_ROLES.includes(member.role));
 
 const isParticipant = (ripple, member, userId) =>
   isManager(ripple, member, userId) ||

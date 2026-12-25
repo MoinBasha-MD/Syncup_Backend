@@ -35,6 +35,12 @@ const activeLabel = (lastActiveAt, now = Date.now()) => {
   return null;
 };
 
+/** What someone is open to right now, or null once it ran out. */
+const aroundOf = (profile, now = Date.now()) =>
+  hasDiscoveryConsent(profile) && profile.around?.openTo && new Date(profile.around.until).getTime() > now
+    ? { openTo: profile.around.openTo, note: profile.around.note || '', until: new Date(profile.around.until).toISOString() }
+    : null;
+
 /** Compact identity card embedded in connection rows and chat summaries. */
 const toPersonMini = (profile, user) => ({
   userId: profile.userId,
@@ -55,6 +61,8 @@ const toPersonMini = (profile, user) => ({
  * @param {string|null} [extras.connectionId]
  * @param {boolean} [extras.isFriend]
  * @param {number} [extras.activeRippleCount]
+ * @param {boolean} [extras.viewerIsAround]  who is around is shown only to people who are around too
+ * @param {boolean} [extras.saidYes]  the viewer already said yes to them (their own yes, nobody else's)
  */
 const toPersonSummary = (profile, user, extras = {}) => {
   const interests = Array.isArray(profile.persona?.interests)
@@ -82,6 +90,8 @@ const toPersonSummary = (profile, user, extras = {}) => {
     isFriend: !!extras.isFriend,
     activeRippleCount: extras.activeRippleCount ?? 0,
     activeLabel: consented ? activeLabel(profile.lastActiveAt) : null,
+    around: extras.viewerIsAround ? aroundOf(profile) : null,
+    saidYes: !!extras.saidYes,
   };
 };
 
@@ -150,6 +160,7 @@ const toChatSummary = (chat, other, extras = {}) => ({
 });
 
 module.exports = {
+  aroundOf,
   pairKey,
   activeLabel,
   toPersonMini,

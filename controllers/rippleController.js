@@ -11,7 +11,7 @@ const {
   ForbiddenError,
   NotFoundError,
 } = require('../utils/errorClasses');
-const { toRippleSummary } = require('../utils/rippleDto');
+const { toRippleSummary, areaOf } = require('../utils/rippleDto');
 const { reachToKm, resolvePlace } = require('../services/openNetworkGeo');
 const { getViewerContext } = require('../services/openNetworkVisibility');
 const { canView } = require('../utils/rippleAccess');
@@ -88,6 +88,7 @@ const syncPageRippleVisibility = async (ripple) => {
 const toRippleDetail = (ripple, viewer, extras = {}) => ({
   ...toRippleSummary(ripple, {
     viewerUserId: viewer.userId,
+    exact: ['host', 'cohost', 'rippler'].includes(viewer.relationship),
     ownerAvatar: extras.ownerAvatar ?? null,
     supportedByMe: !!extras.supported,
   }),
@@ -97,12 +98,15 @@ const toRippleDetail = (ripple, viewer, extras = {}) => ({
   visibility: ripple.visibility,
   discoverability: ripple.discoverability,
   joinPolicy: ripple.joinPolicy,
-  place: ripple.place,
+  place: ['host', 'cohost', 'rippler'].includes(viewer.relationship)
+    ? ripple.place
+    : ripple.place && { ...(ripple.place.toObject?.() ?? ripple.place), label: areaOf(ripple.place) },
   wrapUntil: ripple.wrapUntil ? new Date(ripple.wrapUntil).toISOString() : null,
   media: ripple.media || [],
   music: ripple.music?.trackId ? ripple.music : null,
   settings: ripple.settings,
-  rating: ripple.rating,
+  // With one or two ratings the average would tell the host who gave which.
+  rating: { average: ripple.rating?.count >= 3 ? ripple.rating.average : null, count: ripple.rating?.count || 0 },
   createdAt: ripple.createdAt ? new Date(ripple.createdAt).toISOString() : null,
   updatedAt: ripple.updatedAt ? new Date(ripple.updatedAt).toISOString() : null,
   viewer,
@@ -117,7 +121,7 @@ const buildViewerBlock = (ripple, member, userId, extras = {}) => {
   const isShort = ripple.kind === 'short';
   let relationship = 'none';
   if (isHost || member?.role === 'host') relationship = 'host';
-  else if (member?.role === 'cohost') relationship = 'cohost';
+  else if (member?.role === 'cohost' && member.status === 'approved') relationship = 'cohost';
   else if (member?.status === 'requested') relationship = 'requested';
   else if (member?.status === 'invited') relationship = 'invited';
   else if (member && ['approved'].includes(member.status)) {
@@ -483,7 +487,7 @@ const updateRipple = asyncHandler(async (req, res) => {
 
   const member = await Rippler.findOne({ rippleId: ripple._id, userId }).lean();
   const isManager =
-    ripple.hostUserId === userId || (member && ['host', 'cohost'].includes(member.role));
+    ripple.hostUserId === userId || (member?.status === 'approved' && ['host', 'cohost'].includes(member.role));
   if (!isManager) {
     const err = new ForbiddenError('Only the host or a cohost can edit this Ripple');
     err.code = 'FORBIDDEN';
@@ -534,6 +538,8 @@ const updateRipple = asyncHandler(async (req, res) => {
 
   for (const field of EDITABLE_FIELDS) {
     if (!(field in body)) continue;
+    // A Short has no end; "extending" one (older apps offer it) would give it an end instead.
+    if (field === 'expiresAt' && ripple.kind === 'short') continue;
     if (['startAt', 'expiresAt', 'wrapUntil'].includes(field)) {
       ripple[field] = body[field] ? new Date(body[field]) : null;
     } else if (field === 'capacity') {
@@ -577,8 +583,10 @@ const updateRipple = asyncHandler(async (req, res) => {
     ripple.expiresAt && ripple.expiresAt <= new Date()
   ) throw endPassedError();
 
+  const moved = ripple.isModified('startAt') && ['active', 'scheduled'].includes(ripple.lifecycle);
   await syncPageRippleVisibility(ripple);
   await ripple.save();
+  if (moved) await notifyParticipants(ripple, 'ripple:updated', 'The start time has changed', userId);
   res.status(200).json({
     success: true,
     ripple: toRippleDetail(ripple, buildViewerBlock(ripple, member, userId)),
@@ -601,7 +609,7 @@ const publishRipple = asyncHandler(async (req, res) => {
   }
   const member = await Rippler.findOne({ rippleId: ripple._id, userId }).lean();
   const isManager =
-    ripple.hostUserId === userId || (member && ['host', 'cohost'].includes(member.role));
+    ripple.hostUserId === userId || (member?.status === 'approved' && ['host', 'cohost'].includes(member.role));
   if (!isManager) {
     const err = new ForbiddenError('Only the host or a cohost can publish this Ripple');
     err.code = 'FORBIDDEN';
@@ -646,7 +654,7 @@ const loadForLifecycle = async (req) => {
   const member = await Rippler.findOne({ rippleId: ripple._id, userId: req.user.userId }).lean();
   const isManager =
     ripple.hostUserId === req.user.userId ||
-    (member && ['host', 'cohost'].includes(member.role));
+    (member?.status === 'approved' && ['host', 'cohost'].includes(member.role));
   if (!isManager) {
     const e = new ForbiddenError('Only the host or a cohost can do this');
     e.code = 'FORBIDDEN';
@@ -668,6 +676,7 @@ const endRipple = asyncHandler(async (req, res) => {
   ripple.lifecycle = 'wrapping';
   ripple.wrapUntil = new Date(Date.now() + WRAP_WINDOW_MS);
   await ripple.save();
+  await notifyParticipants(ripple, 'ripple:ended', 'It has ended. You can add memories for 48 hours.', req.user.userId);
   res.status(200).json({
     success: true,
     ripple: toRippleDetail(ripple, buildViewerBlock(ripple, member, req.user.userId)),
@@ -679,7 +688,7 @@ const endRipple = asyncHandler(async (req, res) => {
  * Cancelling previously left participants with no signal at all — they'd only
  * discover it by reopening the Ripple. Best-effort: never fails the request.
  */
-const notifyParticipants = async (ripple, event, body) => {
+const notifyParticipants = async (ripple, event, body, actorId = ripple.hostUserId) => {
   try {
     const rows = await Rippler.find({
       rippleId: ripple._id,
@@ -688,6 +697,13 @@ const notifyParticipants = async (ripple, event, body) => {
     }).select('userId').lean();
     if (!rows.length) return;
     const { broadcastToUser } = require('../socketManager');
+    const { dispatchNotification } = require('../services/notificationDispatcher');
+    // A push too: these people may be on their way with the app closed.
+    rows.filter((r) => r.userId !== actorId).forEach((r) => dispatchNotification({
+      toUserId: r.userId, fromUserId: actorId, type: 'ripple_update', category: 'ripple', title: ripple.title, body,
+      groupKey: `ripple:${ripple._id}`, action: { screen: 'RippleDetail', params: { rippleId: String(ripple._id) } },
+      data: { rippleId: String(ripple._id) },
+    }).catch((e) => console.error('❌ [RIPPLE] participant push failed:', e.message)));
     rows.forEach((r) => {
       try {
         broadcastToUser(r.userId, event, {
@@ -712,7 +728,7 @@ const cancelRipple = asyncHandler(async (req, res) => {
   }
   ripple.lifecycle = 'cancelled';
   await ripple.save();
-  await notifyParticipants(ripple, 'ripple:cancelled', `"${ripple.title}" was cancelled`);
+  await notifyParticipants(ripple, 'ripple:cancelled', `"${ripple.title}" was cancelled`, req.user.userId);
   res.status(200).json({
     success: true,
     ripple: toRippleDetail(ripple, buildViewerBlock(ripple, member, req.user.userId)),

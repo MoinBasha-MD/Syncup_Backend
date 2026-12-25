@@ -27,7 +27,7 @@ const createTypingRelay = ({ User, GroupChat, Block, broadcastToUser, now = () =
     if (receiverId === senderId) return null;
     const receiver = await User.findOne({ userId: receiverId }).select('userId').lean();
     if (!receiver) return null;
-    if (await Block.isMutuallyBlocked(senderId, receiverId)) return null;
+    if ((await Block.isMutuallyBlocked(senderId, receiverId)).anyBlocked) return null;
     return [receiverId];
   };
 

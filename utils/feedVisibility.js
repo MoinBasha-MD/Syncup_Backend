@@ -1,14 +1,6 @@
 const Friend = require('../models/Friend');
 
-// Friendships are stored in both directions in this codebase; accept either.
-const isFriendPair = async (userId, otherUserId) => {
-  if (!userId || !otherUserId) return false;
-  const [forward, reverse] = await Promise.all([
-    Friend.areFriends(userId, otherUserId),
-    Friend.areFriends(otherUserId, userId),
-  ]);
-  return forward || reverse;
-};
+const isFriendPair = async (userId, otherUserId) => !!userId && !!otherUserId && Friend.areConnected(userId, otherUserId);
 
 /**
  * Post visibility used by every direct-by-id read path.
@@ -26,4 +18,19 @@ const canViewFeedPost = async (post, viewerUserId) => {
   return false;
 };
 
-module.exports = { canViewFeedPost, isFriendPair };
+/** Drops posts this person may no longer see, such as one made private after they liked or saved it. */
+const onlyVisiblePosts = async (posts, viewerUserId) => {
+  const visible = await Promise.all(posts.map(post => canViewFeedPost(post, viewerUserId)));
+  return posts.filter((_, i) => visible[i]);
+};
+
+/** Live updates about a post go to everyone only when the post itself is public. */
+const broadcastToPostAudience = async (post, event, payload) => {
+  const { broadcastToAll, broadcastToUser } = require('../socketManager');
+  if (post.privacy === 'public') return broadcastToAll(event, payload);
+  const friends = post.privacy === 'friends' ? (await Friend.getFriends(post.userId)).map(friend => friend.friendUserId) : [];
+  const audience = new Set([post.userId, post.targetUserId, ...(post.targetUserIds || []), ...friends].filter(Boolean).map(String));
+  return audience.forEach(userId => broadcastToUser(userId, event, payload));
+};
+
+module.exports = { canViewFeedPost, isFriendPair, broadcastToPostAudience, onlyVisiblePosts };

@@ -75,7 +75,7 @@ const assertCanViewRipple = async (userId, userObjectId, ripple, member) => {
 };
 
 const isManager = (ripple, member, userId) =>
-  ripple.hostUserId === userId || (member && MANAGER_ROLES.includes(member.role));
+  ripple.hostUserId === userId || (member?.status === 'approved' && MANAGER_ROLES.includes(member.role));
 
 const isFull = (ripple) =>
   ripple.capacity != null && (ripple.counts?.ripplers ?? 0) >= ripple.capacity;
@@ -301,7 +301,7 @@ const leaveRipple = asyncHandler(async (req, res) => {
 
   await Rippler.updateOne(
     { _id: member._id },
-    { $set: { status: 'left' } },
+    { $set: { status: 'left', role: wasFollower ? 'follower' : 'rippler' } },
   );
 
   const inc = {};
@@ -328,6 +328,13 @@ const followRipple = asyncHandler(async (req, res, next) => {
     throw err(BadRequestError, 'This Ripple can no longer be followed', 'RIPPLE_NOT_JOINABLE');
   }
 
+  if (existing && ['left', 'rejected'].includes(existing.status)) {
+    // They left, or their request was declined: following is still open to them.
+    const member = await Rippler.findOneAndUpdate(
+      { _id: existing._id }, { $set: { role: 'follower', status: 'approved', joinedAt: new Date() } }, { new: true });
+    await Ripple.updateOne({ _id: ripple._id }, { $inc: { 'counts.followers': 1 } });
+    return res.status(200).json({ success: true, member });
+  }
   if (existing) {
     // Already a participant or follower — idempotent no-op.
     return res.status(200).json({ success: true, idempotent: true, member: existing });
@@ -381,6 +388,7 @@ const getMembers = asyncHandler(async (req, res) => {
   }
   if (role) q.role = role;
   if (cursor && mongoose.Types.ObjectId.isValid(cursor)) q._id = { $lt: cursor };
+  if (!viewerIsManager) q.userId = { $nin: [...(await getViewerContext(userId, req.user._id)).blockedIds] };
 
   const rows = await Rippler.find(q).sort({ _id: -1 }).limit(cap + 1).lean();
   const hasMore = rows.length > cap;
@@ -523,7 +531,7 @@ const removeMember = asyncHandler(async (req, res) => {
     return res.status(200).json({ success: true, idempotent: true });
   }
 
-  await Rippler.updateOne({ _id: target._id }, { $set: { status: 'removed' } });
+  await Rippler.updateOne({ _id: target._id }, { $set: { status: 'removed', role: target.role === 'follower' ? 'follower' : 'rippler' } });
   const inc = target.role === 'follower'
     ? { 'counts.followers': -1 }
     : { 'counts.ripplers': -1 };
@@ -884,7 +892,8 @@ const declineInvite = asyncHandler(async (req, res) => {
   if (!member || member.status !== 'invited') {
     return res.status(200).json({ success: true, idempotent: true });
   }
-  await Rippler.updateOne({ _id: member._id }, { $set: { status: 'rejected' } });
+  // Not 'rejected': that makes someone wait a week before asking to join, and here they were the one who said no.
+  await Rippler.updateOne({ _id: member._id }, { $set: { status: 'left' } });
   res.status(200).json({ success: true });
 });
 

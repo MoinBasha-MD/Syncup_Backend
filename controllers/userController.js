@@ -1,6 +1,6 @@
 const User = require('../models/userModel');
-const StatusHistory = require('../models/statusHistoryModel');
-const { broadcastStatusUpdate } = require('../socketManager');
+const Block = require('../models/blockModel');
+const StatusPrivacy = require('../models/statusPrivacyModel');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const LogSanitizer = require('../utils/logSanitizer');
@@ -158,6 +158,7 @@ const getUserProfile = async (req, res) => {
         username: user.username,
         bio: user.bio,
         isPublic: user.isPublic,
+        openToMessages: user.openToMessages === true,
         language: user.language
       });
     } else {
@@ -172,108 +173,6 @@ const getUserProfile = async (req, res) => {
 // @desc    Update user profile
 // @route   PUT /api/users/profile
 // @access  Private
-// @desc    Update user status
-// @route   PUT /api/users/status
-// @access  Private
-const updateUserStatus = async (req, res) => {
-  try {
-    const user = await User.findById(req.user._id);
-
-    if (user) {
-      const { status, customStatus, duration } = req.body;
-      
-      // Validate status
-      const validStatuses = [
-        // Basic statuses
-        'available', 'busy', 'away', 'dnd',
-        // Location-based statuses
-        'at_work', 'at_home', 'at_school', 'at_college', 'at_hospital', 'at_mosque', 'at_temple', 'at_theatre', 'at_emergency',
-        // Activity-based statuses
-        'meeting', 'driving', 'commuting', 'working_out', 'eating', 'sleeping', 'studying', 'in_a_meeting',
-        // Custom status
-        'custom', 'extended', 'pause'
-      ];
-      
-      if (!validStatuses.includes(status)) {
-        return res.status(400).json({ message: 'Invalid status type' });
-      }
-      
-      // Store previous status for history tracking
-      const previousStatus = user.status;
-      const previousCustomStatus = user.customStatus || '';
-      const statusChangeTime = new Date();
-      
-      // Update status fields
-      user.status = status;
-      
-      // Update custom status if provided and status is custom
-      if (status === 'custom' && customStatus) {
-        user.customStatus = customStatus;
-      } else if (status !== 'custom') {
-        user.customStatus = '';
-      }
-      
-      // Set status expiration if duration provided (in minutes)
-      let expirationTime = null;
-      if (duration && duration > 0) {
-        expirationTime = new Date();
-        expirationTime.setMinutes(expirationTime.getMinutes() + duration);
-        user.statusUntil = expirationTime;
-      } else {
-        user.statusUntil = null; // No expiration
-      }
-      
-      const updatedUser = await user.save();
-      
-      // Create status history entry if status has changed
-      if (previousStatus !== status || 
-          (status === 'custom' && previousCustomStatus !== user.customStatus)) {
-        
-        // Create a new status history entry
-        await StatusHistory.create({
-          user: user._id,
-          userId: user.userId,
-          status: status,
-          customStatus: status === 'custom' ? user.customStatus : '',
-          startTime: statusChangeTime,
-          endTime: expirationTime || null,
-          duration: duration || 0,
-          isActive: true,
-          completed: false,
-          endedAt: statusChangeTime.toISOString()
-        });
-        
-        console.log(`Status history entry created for user ${user._id}`);
-      }
-      
-      // Broadcast status update to all relevant users via WebSocket
-      broadcastStatusUpdate(updatedUser._id.toString(), {
-        status: updatedUser.status,
-        customStatus: updatedUser.customStatus,
-        statusUntil: updatedUser.statusUntil
-      });
-      
-      console.log(`Status update broadcast for user ${updatedUser._id}`);
-      
-      res.json({
-        _id: updatedUser._id,
-        userId: updatedUser.userId,
-        name: updatedUser.name,
-        phoneNumber: updatedUser.phoneNumber,
-        email: updatedUser.email,
-        status: updatedUser.status,
-        customStatus: updatedUser.customStatus,
-        statusUntil: updatedUser.statusUntil
-      });
-    } else {
-      res.status(404).json({ message: 'User not found' });
-    }
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: 'Server error', error: error.message });
-  }
-};
-
 const updateUserProfile = async (req, res) => {
   try {
     const user = await User.findById(req.user._id);
@@ -390,8 +289,6 @@ const getRegisteredUsers = async (req, res) => {
           isSentByMe,
           requestId: friendship._id.toString()
         });
-        
-        console.log(`  - ${otherUserId}: status=${friendship.status}, sentByMe=${isSentByMe}`);
       });
       
       if (requestingUser) {
@@ -426,52 +323,20 @@ const getRegisteredUsers = async (req, res) => {
         });
       }
     }
-    // ⚡ PERFORMANCE OPTIMIZATION: Removed expensive debug query that scans all users
-    if (process.env.NODE_ENV !== 'production') {
-      const usersWithImages = await User.find({ profileImage: { $exists: true, $ne: '', $ne: null } })
-        .select('name phoneNumber profileImage')
-        .limit(10)
-        .lean();
-      console.log(`\n🚨 DEBUG: Sample users with profile images: ${usersWithImages.length}`);
-      if (usersWithImages.length > 0) {
-        console.log('Sample users that HAVE profile images:', usersWithImages.map(u => ({
-          name: u.name,
-          phone: u.phoneNumber,
-          profileImage: u.profileImage
-        })));
-      } else {
-        console.log('🚨 NO USERS HAVE PROFILE IMAGES IN DATABASE!');
-        
-        // Check if there are uploaded files but no database links
-        const fs = require('fs');
-        const path = require('path');
-        const uploadsDir = path.join(__dirname, '../uploads/profile-images');
-        
-        try {
-          if (fs.existsSync(uploadsDir)) {
-            const files = fs.readdirSync(uploadsDir);
-            console.log(`📁 Found ${files.length} uploaded profile image files:`, files);
-            if (files.length > 0) {
-              console.log('🚨 ISSUE FOUND: Profile images uploaded but not linked to users in database!');
-            }
-          }
-        } catch (err) {
-          console.log('Error checking uploads directory:', err.message);
-        }
-      }
-    }
-    
-    // Build query to exclude existing connections if userId provided
-    // NOTE: We do NOT filter by isPublic here because this endpoint is used for:
-    // 1. Device contact sync (should show ALL registered contacts, regardless of privacy)
-    // 2. Global search (handled separately with isPublic filter)
+    const blocks = await Block.find({ $or: [{ blockerId: requestingUserId }, { blockedUserId: requestingUserId }] }).lean();
+    const blockedIds = blocks.flatMap(block => [block.blockerId, block.blockedUserId]).filter(id => id !== requestingUserId);
+    const pendingIds = [...friendshipMap].filter(([, friendship]) => friendship.status === 'pending').map(([id]) => id);
+    // Only people who made their profile public, or who have a request open with the caller.
     const query = {
-      ...(excludedUserIds.length > 0 && { userId: { $nin: excludedUserIds } })
+      userId: { $nin: [...excludedUserIds, ...blockedIds] },
+      $or: [{ isPublic: true }, { userId: { $in: pendingIds } }],
     };
     
     // ⚡ PERFORMANCE OPTIMIZATION: Get filtered users with lean() for faster queries
     const users = await User.find(query)
-      .select('_id userId name phoneNumber profileImage status customStatus statusUntil isPublic username')
+      .select('_id userId name phoneNumber profileImage isPublic username')
+      .sort({ _id: -1 })
+      .limit(500)
       .lean();
     
     if (process.env.NODE_ENV !== 'production') {
@@ -479,50 +344,8 @@ const getRegisteredUsers = async (req, res) => {
       console.log(`🔍 [REGISTERED USERS] Found ${users.length} users after filtering`);
     }
     
-    // DEBUG: Show database stats (isPublic only matters for global search, not device contacts)
-    const totalPublicUsers = await User.countDocuments({ isPublic: true });
-    const totalUsers = await User.countDocuments({});
-    console.log(`📊 [REGISTERED USERS] Database stats:`, {
-      totalUsers,
-      totalPublicUsers,
-      publicPercentage: totalUsers > 0 ? ((totalPublicUsers / totalUsers) * 100).toFixed(1) + '%' : '0%',
-      note: 'isPublic only affects global search, not device contact sync'
-    });
-    
-    if (totalPublicUsers === 0) {
-      console.log(`⚠️  [INFO] No users have isPublic: true - they won't appear in global search`);
-      console.log(`ℹ️  Note: Device contacts will still sync regardless of isPublic status`);
-    }
-    
-    console.log(`\n=== BACKEND STEP 1: DATABASE QUERY ===`);
-    console.log(`Fetching ${users.length} registered users with profile images`);
-    console.log(`Raw database users:`, users.map(u => ({
-      name: u.name,
-      phone: u.phoneNumber,
-      profileImage: u.profileImage,
-      profileImageType: typeof u.profileImage,
-      profileImageLength: u.profileImage ? u.profileImage.length : 0
-    })));
-    
     // Format the response to match what the frontend expects
     const formattedUsers = users.map(user => {
-      // Check if status timer has expired
-      let currentStatus = user.status;
-      let currentCustomStatus = user.customStatus;
-      if (user.statusUntil && new Date() > new Date(user.statusUntil)) {
-        currentStatus = 'available';
-        currentCustomStatus = '';
-      }
-      
-      // Debug: Log profile image data for each user
-      console.log(`\n=== BACKEND STEP 2: FORMATTING USER ${user.name} ===`);
-      console.log(`🔍 User: ${user.name} (${user.phoneNumber})`);
-      console.log(`🖼️ Profile Image RAW: ${JSON.stringify(user.profileImage)}`);
-      console.log(`📊 Profile Image Type: ${typeof user.profileImage}`);
-      console.log(`📏 Profile Image Length: ${user.profileImage ? user.profileImage.length : 0}`);
-      console.log(`📝 Profile Image Empty Check: ${!user.profileImage ? 'EMPTY/NULL' : 'HAS_VALUE'}`);
-      console.log('---');
-      
       // Get friendship status for this user
       const friendshipData = friendshipMap.get(user.userId);
       let connectionStatus = null;
@@ -549,28 +372,12 @@ const getRegisteredUsers = async (req, res) => {
         // This directory is open to every signed-in user, so phone numbers go only to accepted friends and to the caller.
         phoneNumber: friendshipData?.status === 'accepted' || user.userId === requestingUserId ? user.phoneNumber : undefined,
         profileImage: user.profileImage,
-        dateOfBirth: user.dateOfBirth,
-        gender: user.gender,
-        status: currentStatus,
-        customStatus: currentCustomStatus,
-        statusUntil: user.statusUntil,
         isPublic: user.isPublic, // CRITICAL: Include isPublic field for global search filtering
         username: user.username,
         connectionStatus, // NEW: Include connection status
         canSendRequest // NEW: Whether user can send friend request
       };
     });
-    
-    console.log(`\n=== BACKEND STEP 3: FINAL API RESPONSE ===`);
-    console.log(`Returning ${formattedUsers.length} users with profile image data`);
-    console.log(`Final API Response:`, JSON.stringify({
-      users: formattedUsers.map(u => ({
-        name: u.fullName,
-        phone: u.phoneNumber,
-        profileImage: u.profileImage,
-        profileImageExists: !!u.profileImage
-      }))
-    }, null, 2));
     
     res.json({ users: formattedUsers });
   } catch (error) {
@@ -610,14 +417,10 @@ const getUserByUserId = async (req, res) => {
     const isSelf = req.user && user.userId === req.user.userId;
     let isFriend = false;
     if (!isSelf && req.user) {
-      const Friend = require('../models/Friend');
-      const [forward, reverse] = await Promise.all([
-        Friend.areFriends(req.user.userId, user.userId),
-        Friend.areFriends(user.userId, req.user.userId),
-      ]);
-      isFriend = forward || reverse;
+      isFriend = await require('../models/Friend').areConnected(req.user.userId, user.userId);
     }
     const canSeePrivate = isSelf || isFriend;
+    const status = await StatusPrivacy.projectStatusForViewer(user, req.user._id);
 
     // Return user data without sensitive information
     res.json({
@@ -626,10 +429,11 @@ const getUserByUserId = async (req, res) => {
         _id: user._id,
         userId: user.userId,
         name: user.name,
-        phoneNumber: user.phoneNumber,
-        status: user.status,
-        customStatus: user.customStatus,
-        statusUntil: user.statusUntil,
+        // A phone number is as private as an email address: friends only.
+        phoneNumber: canSeePrivate ? user.phoneNumber : undefined,
+        status: status.status,
+        customStatus: status.customStatus,
+        statusUntil: status.statusUntil,
         profileImage: user.profileImage,
         ...(canSeePrivate ? {
           email: user.email,
@@ -683,14 +487,12 @@ const getUserContacts = async (req, res) => {
     // ⚡ PERFORMANCE OPTIMIZATION: Get contacts with lean() for faster queries
     const contacts = await User.find(
       { _id: { $in: user.contacts } },
-      '_id userId name phoneNumber email profileImage status customStatus statusUntil'
+      '_id userId name phoneNumber profileImage status customStatus statusUntil mainStatus mainEndTime'
     ).lean();
 
-    console.log(`Found ${contacts.length} contacts`);
-    
     res.status(200).json({
       success: true,
-      data: contacts
+      data: await StatusPrivacy.projectStatusesForViewer(contacts, user._id)
     });
   } catch (error) {
     console.error('Error getting user contacts:', error);
@@ -728,27 +530,15 @@ const getUserByPhone = async (req, res) => {
       });
     }
 
-    // Check if status timer has expired
-    if (user.statusUntil && new Date() > new Date(user.statusUntil)) {
-      user.status = 'available';
-      user.customStatus = '';
-      user.statusUntil = null;
-      await user.save();
-    }
-
     // Email/DOB/gender are private unless the caller is the owner or an
     // accepted friend.
     const isSelf = req.user && user.userId === req.user.userId;
     let isFriend = false;
     if (!isSelf && req.user) {
-      const Friend = require('../models/Friend');
-      const [forward, reverse] = await Promise.all([
-        Friend.areFriends(req.user.userId, user.userId),
-        Friend.areFriends(user.userId, req.user.userId),
-      ]);
-      isFriend = forward || reverse;
+      isFriend = await require('../models/Friend').areConnected(req.user.userId, user.userId);
     }
     const canSeePrivate = isSelf || isFriend;
+    const status = await StatusPrivacy.projectStatusForViewer(user, req.user._id);
 
     // Return user data without sensitive information
     res.json({
@@ -757,15 +547,15 @@ const getUserByPhone = async (req, res) => {
         _id: user._id,
         userId: user.userId,
         name: user.name,
-        phoneNumber: user.phoneNumber,
+        phoneNumber: user.phoneNumber, // the caller already has it: that is how they asked
         ...(canSeePrivate ? {
           email: user.email,
           dateOfBirth: user.dateOfBirth,
           gender: user.gender,
         } : {}),
-        status: user.status,
-        customStatus: user.customStatus,
-        statusUntil: user.statusUntil,
+        status: status.status,
+        customStatus: status.customStatus,
+        statusUntil: status.statusUntil,
         profileImage: user.profileImage
       }
     });
@@ -786,7 +576,7 @@ const SUPPORTED_LANGUAGES = ['en', 'hi', 'ta', 'te', 'ml', 'kn'];
 
 const updateUserProfileWithDiscovery = async (req, res) => {
   try {
-    const { name, username, bio, isPublic, dateOfBirth, gender, email, phoneNumber, password, language, currentPassword } = req.body;
+    const { name, username, bio, isPublic, openToMessages, dateOfBirth, gender, email, phoneNumber, password, language, currentPassword } = req.body;
     // Include the hash so sensitive changes can be re-authenticated.
     const user = await User.findById(req.user.id).select('+password');
 
@@ -837,6 +627,7 @@ const updateUserProfileWithDiscovery = async (req, res) => {
       user.bio = bio;
     }
     if (typeof isPublic === 'boolean') user.isPublic = isPublic;
+    if (typeof openToMessages === 'boolean') user.openToMessages = openToMessages;
     if (dateOfBirth) user.dateOfBirth = dateOfBirth;
     if (gender) user.gender = gender;
     if (language !== undefined) {
@@ -967,6 +758,7 @@ const updateUserProfileWithDiscovery = async (req, res) => {
         username: user.username,
         bio: user.bio,
         isPublic: user.isPublic,
+        openToMessages: user.openToMessages === true,
         language: user.language
       },
       message: 'Profile updated successfully'
@@ -1465,7 +1257,6 @@ module.exports = {
   loginUser,
   getUserProfile,
   updateUserProfile,
-  updateUserStatus,
   getRegisteredUsers,
   getUserByUserId,
   getUserContacts,

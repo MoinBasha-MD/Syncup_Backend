@@ -4,7 +4,7 @@ const User = require('../models/userModel');
 const mongoose = require('mongoose');
 const { getInstance: getPostEncryption } = require('../utils/postEncryption');
 const enhancedNotificationService = require('../services/enhancedNotificationService');
-const { canViewFeedPost } = require('../utils/feedVisibility');
+const { canViewFeedPost, broadcastToPostAudience } = require('../utils/feedVisibility');
 
 // ✅ ARCHITECTURE FIX: A page post shown in the Feed is a denormalized `FeedPost` copy
 // of the canonical `PagePost` document. Comments made from the Feed live in this
@@ -107,10 +107,10 @@ const createComment = async (req, res) => {
 
     // Broadcast to WebSocket for real-time updates
     try {
-      const { broadcastToAll, broadcastToUser } = require('../socketManager');
+      const { broadcastToUser } = require('../socketManager');
       
       // Broadcast comment to ALL users for real-time feed updates
-      broadcastToAll('post:comment_update', {
+      await broadcastToPostAudience(post, 'post:comment_update', {
         postId,
         comment: {
           _id: comment._id,
@@ -449,9 +449,7 @@ const addReply = async (req, res) => {
       
       // Broadcast to WebSocket for real-time updates
       try {
-        const { broadcastToAll } = require('../socketManager');
-        
-        broadcastToAll('post:comment_update', {
+        await broadcastToPostAudience(post, 'post:comment_update', {
           postId: comment.postId,
           comment: replyData,
           commentsCount: post.commentsCount
@@ -614,9 +612,7 @@ const deleteReply = async (req, res) => {
       
       // Broadcast to WebSocket for real-time updates
       try {
-        const { broadcastToAll } = require('../socketManager');
-        
-        broadcastToAll('post:comment_update', {
+        await broadcastToPostAudience(post, 'post:comment_update', {
           postId: comment.postId,
           commentsCount: post.commentsCount
         });

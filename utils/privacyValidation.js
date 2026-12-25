@@ -16,7 +16,7 @@ const validatePrivacySettings = (settings) => {
   }
 
   // Validate visibility values (must match the enum in statusPrivacyModel.js)
-  const validVisibilities = ['public', 'contacts_only', 'app_connections_only', 'selected_groups', 'custom_list', 'private', 'friends'];
+  const validVisibilities = ['public', 'contacts_only', 'app_connections_only', 'selected_groups', 'selected_friends', 'custom_list', 'private', 'friends'];
   if (settings.visibility && !validVisibilities.includes(settings.visibility)) {
     errors.push(`Invalid visibility. Must be one of: ${validVisibilities.join(', ')}`);
   }
@@ -32,6 +32,12 @@ const validatePrivacySettings = (settings) => {
 
   if (settings.blockedContacts && !Array.isArray(settings.blockedContacts)) {
     errors.push('blockedContacts must be an array');
+  }
+
+  // Friends are listed by their public id (a string), not a database id.
+  if (settings.allowedFriends && (!Array.isArray(settings.allowedFriends) || settings.allowedFriends.length > 1000 ||
+      settings.allowedFriends.some(id => typeof id !== 'string' || id.length > 64))) {
+    errors.push('allowedFriends must be a list of up to 1000 friend ids');
   }
 
   // Validate ObjectIds in arrays (skip validation if arrays are empty)
@@ -97,6 +103,7 @@ const sanitizePrivacySettings = (settings) => {
   sanitized.allowedGroups = sanitized.allowedGroups || [];
   sanitized.allowedContacts = sanitized.allowedContacts || [];
   sanitized.blockedContacts = sanitized.blockedContacts || [];
+  sanitized.allowedFriends = [...new Set(sanitized.allowedFriends || [])];
 
   if (!sanitized.locationSharing) {
     sanitized.locationSharing = {

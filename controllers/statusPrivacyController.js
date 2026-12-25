@@ -37,11 +37,16 @@ const getPrivacyInfo = async (req, res) => {
  */
 const getDefaultPrivacySettings = async (req, res) => {
   try {
-    const privacySettings = await StatusPrivacy.getDefaultPrivacySettings(req.user._id);
-    
+    const saved = await StatusPrivacy.getDefaultPrivacySettings(req.user._id);
+    const settings = saved?.toObject ? saved.toObject() : { ...saved };
+
     res.status(200).json({
       success: true,
-      data: privacySettings,
+      data: {
+        ...settings,
+        allowedContacts: await toPublicIds(settings.allowedContacts),
+        blockedContacts: await toPublicIds(settings.blockedContacts),
+      },
     });
   } catch (error) {
     console.error('Error getting default privacy settings:', error);
@@ -53,6 +58,23 @@ const getDefaultPrivacySettings = async (req, res) => {
   }
 };
 
+/** And back, so the app can tick the people who were chosen before. */
+const toPublicIds = async (ids) => {
+  const databaseIds = (ids || []).map(String).filter(id => /^[0-9a-f]{24}$/i.test(id));
+  if (!databaseIds.length) return (ids || []).map(String);
+  const users = await User.find({ _id: { $in: databaseIds } }).select('userId').lean();
+  return [...ids.map(String).filter(id => !databaseIds.includes(id)), ...users.map(user => user.userId)];
+};
+
+/** The app knows friends by their public id; these lists are stored by database id. */
+const toDatabaseIds = async (ids) => {
+  if (!Array.isArray(ids)) return ids;
+  const publicIds = ids.filter(id => typeof id === 'string' && id.includes('-'));
+  if (!publicIds.length) return ids;
+  const users = await User.find({ userId: { $in: publicIds.slice(0, 1000) } }).select('_id').lean();
+  return [...ids.filter(id => !publicIds.includes(id)), ...users.map(user => String(user._id))];
+};
+
 /**
  * @desc    Update user's default privacy settings
  * @route   PUT /api/status-privacy/default
@@ -61,8 +83,6 @@ const getDefaultPrivacySettings = async (req, res) => {
  */
 const updateDefaultPrivacySettings = async (req, res) => {
   try {
-    console.log('🔒 [Privacy] Received privacy settings update request:', JSON.stringify(req.body, null, 2));
-    
     // Extract privacy settings from request body (handle nested structure)
     let privacyData = req.body;
     
@@ -84,8 +104,11 @@ const updateDefaultPrivacySettings = async (req, res) => {
     if (req.body.allowedGroups) privacyData.allowedGroups = req.body.allowedGroups;
     if (req.body.blockedContacts) privacyData.blockedContacts = req.body.blockedContacts;
     if (req.body.locationSharing) privacyData.locationSharing = req.body.locationSharing;
-    
-    console.log('🔒 [Privacy] Final privacy data to validate:', JSON.stringify(privacyData, null, 2));
+    privacyData = {
+      ...privacyData,
+      allowedContacts: await toDatabaseIds(privacyData.allowedContacts),
+      blockedContacts: await toDatabaseIds(privacyData.blockedContacts),
+    };
     
     // Check rate limit (with error handling)
     let rateLimit;
@@ -166,7 +189,10 @@ const updateDefaultPrivacySettings = async (req, res) => {
       },
       { new: true, upsert: true }
     );
-    
+
+    // Applies now: people who may no longer see the status stop seeing it, new ones get it.
+    require('../socketManager').refreshStatusAudience(req.user);
+
     res.status(200).json({
       success: true,
       data: privacySettings,

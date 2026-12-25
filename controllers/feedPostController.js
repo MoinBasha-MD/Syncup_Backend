@@ -2,7 +2,7 @@ const FeedPost = require('../models/FeedPost');
 const User = require('../models/userModel');
 const Page = require('../models/Page');
 const { getInstance: getPostEncryption } = require('../utils/postEncryption');
-const { canViewFeedPost, isFriendPair } = require('../utils/feedVisibility');
+const { canViewFeedPost, isFriendPair, broadcastToPostAudience, onlyVisiblePosts } = require('../utils/feedVisibility');
 
 // Create a new feed post
 const createFeedPost = async (req, res) => {
@@ -438,7 +438,7 @@ const toggleLike = async (req, res) => {
       isActive: true
     });
 
-    if (!post) {
+    if (!post || !(await canViewFeedPost(post, userId))) {
       return res.status(404).json({
         success: false,
         message: 'Post not found'
@@ -489,13 +489,10 @@ const toggleLike = async (req, res) => {
 
     // BROADCAST LIKE UPDATE TO ALL USERS IN REAL-TIME
     try {
-      const { broadcastToAll } = require('../socketManager');
-      
       // Get user info for the person who liked
       const user = await User.findOne({ userId }).select('name profileImage');
       
-      // Broadcast to ALL connected users (not just connections)
-      broadcastToAll('post:like_update', {
+      await broadcastToPostAudience(post, 'post:like_update', {
         postId: post._id,
         userId: userId,
         userName: user?.name || 'Unknown',
@@ -831,7 +828,7 @@ const toggleBookmark = async (req, res) => {
 
     // Check if post exists
     const post = await FeedPost.findOne({ _id: postId, isActive: true });
-    if (!post) {
+    if (!post || !(await canViewFeedPost(post, userId))) {
       return res.status(404).json({
         success: false,
         message: 'Post not found'
@@ -963,7 +960,7 @@ const getSavedPosts = async (req, res) => {
     .lean();
 
     // ENCRYPTION DISABLED - Posts stored as plain text
-    const decryptedPosts = savedPosts;
+    const decryptedPosts = await onlyVisiblePosts(savedPosts, userId);
 
     console.log(`📚 Retrieved ${decryptedPosts.length} saved posts for ${userId} (${validPostIds.length} valid IDs)`);
 
@@ -1010,7 +1007,7 @@ const getLikedPosts = async (req, res) => {
     });
 
     // ENCRYPTION DISABLED - Posts stored as plain text
-    const decryptedPosts = likedPosts;
+    const decryptedPosts = await onlyVisiblePosts(likedPosts, userId);
 
     console.log(`❤️ Retrieved ${decryptedPosts.length} liked posts for ${userId}`);
 

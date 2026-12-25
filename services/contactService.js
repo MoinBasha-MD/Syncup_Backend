@@ -231,7 +231,7 @@ class ContactService {
       // Find user with matching phone number
       const user = await User.findOne(
         phoneQuery,
-        '_id userId name phoneNumber email profileImage status customStatus statusUntil statusChangedAt mainStatus mainDuration mainDurationLabel mainStartTime mainEndTime subStatus subDuration subDurationLabel subStartTime subEndTime isOnline lastSeen'
+        '_id userId name phoneNumber profileImage status customStatus statusUntil statusChangedAt mainStatus mainDuration mainDurationLabel mainStartTime mainEndTime subStatus subDuration subDurationLabel subStartTime subEndTime statusDoor statusLocation isOnline lastSeen'
       );
       
       console.log(`📞 [CONTACT SERVICE] User ${user ? 'found' : 'not found'}`);
@@ -242,82 +242,20 @@ class ContactService {
         throw error;
       }
       
-      console.log(`Found user, current status: ${user.status}, statusUntil: ${user.statusUntil}`);
-      
-      // Check if status timer has expired - with more careful date handling
-      if (user.statusUntil) {
-        const now = new Date();
-        const expirationTime = new Date(user.statusUntil);
-        
-        console.log(`Status expiration check - Current time: ${now.toISOString()}, Expiration: ${expirationTime.toISOString()}`);
-        console.log(`Time difference: ${(expirationTime - now) / 1000} seconds`);
-        
-        // Only reset if the status has actually expired (with a small buffer)
-        if (now.getTime() > expirationTime.getTime() + 1000) { // 1 second buffer
-          console.log('Status has expired, resetting to Available');
-          user.status = 'Available';  // ✅ FIXED: Capitalized to match app convention
-          user.customStatus = '';
-          user.statusUntil = null;
-          // CRITICAL: Also clear hierarchical status fields
-          user.mainStatus = null;
-          user.mainDuration = 0;
-          user.mainDurationLabel = '';
-          user.mainStartTime = null;
-          user.mainEndTime = null;
-          user.wasAutoApplied = false;
-          await user.save();
-        } else {
-          console.log('Status is still active, not resetting');
-        }
-      }
-      
-      // Apply privacy filtering if requesting user is provided
-      let statusInfo = {
-        status: user.status,
-        customStatus: user.customStatus,
-        statusUntil: user.statusUntil
-      };
-
-      if (requestingUserId) {
-        console.log(`🔒 [Privacy] Checking privacy for phone lookup: ${LogSanitizer.maskPhoneNumber(phoneNumber)} by user ${requestingUserId}`);
-        const canSeeStatus = await StatusPrivacy.canUserSeeStatus(user._id, requestingUserId);
-        console.log(`🔒 [Privacy] Can see user's status: ${canSeeStatus}`);
-
-        if (!canSeeStatus) {
-          console.log(`🔒 [Privacy] Hiding status for phone lookup due to privacy settings`);
-          statusInfo = {
-            status: 'Available',  // ✅ FIXED: Capitalized to match app convention
-            customStatus: '',
-            statusUntil: null
-          };
-        }
-      }
-      
-      // Format the response
+      // Looking someone up never changes them; the expiry job ends statuses and tells everyone.
+      const seen = await StatusPrivacy.projectStatusForViewer(user, requestingUserId);
       return {
         _id: user._id,
         userId: user.userId,
         name: user.name,
         phoneNumber: user.phoneNumber,
-        email: user.email,
         profileImage: user.profileImage,
-        status: statusInfo.status,
-        customStatus: statusInfo.customStatus,
-        statusUntil: statusInfo.statusUntil,
-        isOnline: user.isOnline,
-        lastSeen: user.lastSeen,
-        // ✅ FIX Bug A: Include hierarchical status fields (were missing, causing HomeTab to show no status)
-        mainStatus: statusInfo.status !== 'Available' ? user.mainStatus : null,
-        mainDuration: user.mainDuration,
-        mainDurationLabel: user.mainDurationLabel,
-        mainStartTime: user.mainStartTime,
-        mainEndTime: user.mainEndTime,
-        subStatus: statusInfo.status !== 'Available' ? user.subStatus : null,
-        subDuration: user.subDuration,
-        subDurationLabel: user.subDurationLabel,
-        subStartTime: user.subStartTime,
-        subEndTime: user.subEndTime,
-        ...await StatusPrivacy.projectStatusForViewer(user, requestingUserId),
+        status: seen.status, customStatus: seen.customStatus, statusUntil: seen.statusUntil, statusChangedAt: seen.statusChangedAt,
+        isOnline: seen.isOnline, lastSeen: seen.lastSeen, statusDoor: seen.statusDoor, location: seen.location,
+        mainStatus: seen.mainStatus, mainDuration: seen.mainDuration, mainDurationLabel: seen.mainDurationLabel,
+        mainStartTime: seen.mainStartTime, mainEndTime: seen.mainEndTime,
+        subStatus: seen.subStatus, subDuration: seen.subDuration, subDurationLabel: seen.subDurationLabel,
+        subStartTime: seen.subStartTime, subEndTime: seen.subEndTime, statusWithheld: seen.statusWithheld,
       };
     } catch (error) {
       console.error('Error getting contact by phone:', error);

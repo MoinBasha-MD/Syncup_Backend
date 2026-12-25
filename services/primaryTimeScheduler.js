@@ -1,6 +1,7 @@
 const PrimaryTimeProfile = require('../models/PrimaryTimeProfile');
 const User = require('../models/userModel');
-const StatusHistory = require('../models/statusHistoryModel');
+const recordStatus = require('./statusHistoryLog');
+const { leaveTogether } = require('./statusTogether');
 const cron = require('node-cron');
 const { activeWindow, nextWindow } = require('../utils/primaryTimeClock');
 const saveStatusIfUnchanged = require('./statusCompareAndSet');
@@ -185,6 +186,7 @@ class PrimaryTimeSchedulerService {
       }
 
       const oldStatus = user.status;
+      const continues = user.mainStatus === profile.status && !!user.mainEndTime && user.mainEndTime > now;
 
       // Save previous status for history
       if (user.status && user.status.toLowerCase() !== 'available' && user.status !== '') {
@@ -202,6 +204,8 @@ class PrimaryTimeSchedulerService {
 
       // Set hierarchical fields so DPN page and contacts see full data
       user.mainStatus = profile.status;
+      user.statusDoor = null; // worked out from the status
+      await leaveTogether(user);
       user.mainDuration = durationMinutes;
       user.mainDurationLabel = `${durationMinutes} minutes`;
       user.mainStartTime = now;
@@ -230,45 +234,11 @@ class PrimaryTimeSchedulerService {
 
       console.log(`   ✅ Status updated: "${oldStatus}" → "${profile.status}"`);
 
-      // Create StatusHistory entry (same as Quick tab)
-      try {
-        await StatusHistory.create({
-          user: user._id,
-          userId: user.userId,
-          status: profile.status,
-          customStatus: profile.status,
-          startTime: now,
-          endTime: endTime,
-          duration: durationMinutes,
-          source: profile.source === 'autobot' ? 'autobot' : 'primary_time',
-        });
-      } catch (histErr) {
-        console.error(`   ⚠️ StatusHistory error:`, histErr.message);
-      }
-
-      // Broadcast via socketManager (same path as Quick tab — contact-filtered)
-      try {
-        const socketManager = require('../socketManager');
-        const statusData = {
-          status: user.status,
-          customStatus: user.customStatus,
-          statusUntil: user.statusUntil,
-          statusLocation: user.statusLocation,
-          mainStatus: user.mainStatus,
-          mainDuration: user.mainDuration,
-          mainDurationLabel: user.mainDurationLabel,
-          mainStartTime: user.mainStartTime,
-          mainEndTime: user.mainEndTime,
-          subStatus: user.subStatus,
-          subDuration: user.subDuration,
-          subDurationLabel: user.subDurationLabel,
-          subStartTime: user.subStartTime,
-          subEndTime: user.subEndTime,
-        };
-        socketManager.broadcastStatusUpdate(user, statusData);
-      } catch (socketErr) {
-        console.error(`   ⚠️ Socket broadcast error:`, socketErr.message);
-      }
+      await recordStatus({
+        user, label: profile.status, start: now, end: endTime, continues,
+        source: profile.source === 'autobot' ? 'autobot' : 'primary_time',
+      });
+      require('../socketManager').broadcastStatusUpdate(user);
 
       // Signal the OWNER's device(s) so the app can apply the device-side
       // effect (vibrate/silent) — broadcastStatusUpdate above only reaches
@@ -333,6 +303,8 @@ class PrimaryTimeSchedulerService {
 
       // Clear hierarchical fields
       user.mainStatus = 'Available';
+      user.statusDoor = null;
+      await leaveTogether(user);
       user.mainDuration = 0;
       user.mainDurationLabel = '';
       user.mainStartTime = null;
@@ -360,29 +332,10 @@ class PrimaryTimeSchedulerService {
 
       console.log(`   ✅ Status cleared to "Available"`);
 
-      // Broadcast via socketManager (same path as Quick tab)
-      try {
-        const socketManager = require('../socketManager');
-        const statusData = {
-          status: 'Available',
-          customStatus: '',
-          statusUntil: null,
-          statusLocation: user.statusLocation,
-          mainStatus: 'Available',
-          mainDuration: 0,
-          mainDurationLabel: '',
-          mainStartTime: null,
-          mainEndTime: null,
-          subStatus: null,
-          subDuration: 0,
-          subDurationLabel: '',
-          subStartTime: null,
-          subEndTime: null,
-        };
-        socketManager.broadcastStatusUpdate(user, statusData);
-      } catch (socketErr) {
-        console.error(`   ⚠️ Socket broadcast error:`, socketErr.message);
-      }
+      await recordStatus({ user, label: '', start: now }); // skipped or switched off before its usual end
+      require('../socketManager').broadcastStatusUpdate(user);
+      // Friends who asked to be told when this status ends
+      require('./statusExpirationService').notifyPendingIntentSenders(user).catch(() => {});
 
       // Signal the OWNER's device(s) to restore the original ringer mode.
       await this.pushDeviceSignal(user, profile, 'restore');

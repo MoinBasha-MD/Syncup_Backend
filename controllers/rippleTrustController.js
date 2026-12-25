@@ -4,6 +4,7 @@ const Ripple = require('../models/Ripple');
 const Rippler = require('../models/Rippler');
 const RippleRating = require('../models/RippleRating');
 const RippleReport = require('../models/RippleReport');
+const RippleEvent = require('../models/RippleEvent');
 const OpenNetworkProfile = require('../models/OpenNetworkProfile');
 const {
   BadRequestError,
@@ -82,7 +83,7 @@ const loadRipple = async (req) => {
 };
 
 const isManager = (ripple, member, userId) =>
-  ripple.hostUserId === userId || (member && MANAGER_ROLES.includes(member.role));
+  ripple.hostUserId === userId || (member?.status === 'approved' && MANAGER_ROLES.includes(member.role));
 
 /* --------------------------------- Ratings -------------------------------- */
 
@@ -310,14 +311,15 @@ const reportRipple = asyncHandler(async (req, res) => {
   if (!allowed.includes(reason)) {
     throw err(BadRequestError, `reason must be one of: ${allowed.join(', ')}`, 'VALIDATION');
   }
-  if (ripple.hostUserId === userId) {
+  // A reported comment is about whoever wrote it, not about the host of the Ripple it is in.
+  const event = req.body.eventId && mongoose.Types.ObjectId.isValid(req.body.eventId)
+    ? await RippleEvent.findOne({ _id: req.body.eventId, rippleId: ripple._id }).select('authorId').lean()
+    : null;
+  const eventId = event?._id ?? null;
+  const reportedUserId = event?.authorId || ripple.hostUserId;
+  if (reportedUserId === userId) {
     throw err(BadRequestError, 'You cannot report your own Ripple', 'VALIDATION');
   }
-
-  const eventId =
-    req.body.eventId && mongoose.Types.ObjectId.isValid(req.body.eventId)
-      ? req.body.eventId
-      : null;
 
   const existing = await RippleReport.findOne({ rippleId: ripple._id, reporterId: userId }).lean();
   if (existing) {
@@ -329,19 +331,22 @@ const reportRipple = asyncHandler(async (req, res) => {
       rippleId: ripple._id,
       eventId,
       reporterId: userId,
-      reportedUserId: ripple.hostUserId,
+      reportedUserId,
       reason,
       details: String(req.body.details || '').slice(0, 1000),
     });
     try {
       require('../services/adminSocket').emitAdminEvent('report:new', {
-        rippleId: String(ripple._id), reportedUserId: ripple.hostUserId, reason,
+        rippleId: String(ripple._id), reportedUserId, reason,
       });
     } catch { /* admin socket optional */ }
   } catch (error) {
     if (error?.code === 11000) return res.status(200).json({ success: true, idempotent: true });
     throw error;
   }
+
+  // Someone else's comment says nothing about the host: moderators see the report, the Ripple stays up.
+  if (reportedUserId !== ripple.hostUserId) return res.status(201).json({ success: true, underReview: false });
 
   await Ripple.updateOne({ _id: ripple._id }, { $inc: { 'moderation.reportCount': 1 } });
   const windowStart = new Date(Date.now() - REPORT_WINDOW_MS);

@@ -382,6 +382,7 @@ messageSchema.index(
   { unique: true, name: 'chat_broadcast_idempotency', partialFilterExpression: { broadcastRequestId: { $type: 'string' } } }
 );
 messageSchema.index({ receiverId: 1, senderId: 1, timestamp: -1 });
+messageSchema.index({ senderId: 1, receiverId: 1, clientMessageId: 1 }, { partialFilterExpression: { clientMessageId: { $exists: true } } }); // Looked up on every text send
 messageSchema.index({ receiverId: 1, status: 1 });
 // Search optimization indexes
 messageSchema.index({ searchText: 'text' });
@@ -624,11 +625,13 @@ messageSchema.statics.getConversationOptimized = async function(userId1, userId2
         from: 'messages',
         let: { replyId: '$replyTo' },
         pipeline: [
-          { $match: { $expr: { $eq: ['$_id', '$$replyId'] } } },
+          // Not something the other person deleted, or a timer message that has run out.
+          { $match: { $expr: { $eq: ['$_id', '$$replyId'] }, deletedFor: { $ne: userId1 }, expiresAt: { $not: { $lte: new Date() } } } },
           {
             $project: {
               senderId: 1,
-              messagePreview: 1,
+              message: 1,
+              messageType: 1,
               timestamp: 1
             }
           }

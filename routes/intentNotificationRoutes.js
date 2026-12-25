@@ -15,6 +15,12 @@ router.get('/pending', intentNotificationController.getPendingIntents);
 // Get sent intents by current user (for sender-side persistence)
 router.get('/sent', intentNotificationController.getSentIntents);
 
+// The activity page
+router.get('/recent', intentNotificationController.getRecent);
+
+// Answer a knock
+router.post('/:intentId/reply', intentNotificationController.replyToKnock);
+
 // Mark all intents as read
 router.post('/mark-all-read', intentNotificationController.markAllAsRead);
 

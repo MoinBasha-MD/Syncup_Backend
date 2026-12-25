@@ -18,6 +18,10 @@ const intentNotificationSchema = new mongoose.Schema({
     enum: ['call', 'text', 'emergency', 'wave', 'nudge', 'free'],
     required: true
   },
+  // A knock is a 'call' with a reason, and the other person's answer to it.
+  reason: { type: String, enum: ['quick', 'catch_up', 'important', null], default: null },
+  reply: { type: String, enum: ['come_in', 'ten_min', 'text_me', 'not_now', null], default: null },
+  repliedAt: { type: Date, default: null },
   status: {
     type: String,
     enum: ['pending', 'acknowledged', 'expired'],

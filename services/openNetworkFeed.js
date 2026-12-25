@@ -5,9 +5,9 @@ const getYoursFeedClause = (tab) => {
     case 'shorts':
       return { kind: 'short' };
     case 'live':
-      return { kind: { $ne: 'short' }, lifecycle: { $in: ['active', 'wrapping'] } };
+      return { kind: { $ne: 'short' }, lifecycle: 'active' };
     case 'ripples':
-      return { kind: { $ne: 'short' }, lifecycle: { $nin: ['active', 'wrapping'] } };
+      return { kind: { $ne: 'short' }, lifecycle: { $ne: 'active' } };
     default:
       return null;
   }

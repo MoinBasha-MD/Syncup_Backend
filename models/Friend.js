@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const Block = require('./blockModel');
 
 /**
  * Friend Model - Persistent friendship/connection management
@@ -234,8 +235,10 @@ friendSchema.statics.getFriends = async function(userId, options = {}) {
   // ✅ FIX: Only apply MUTUAL check to DEVICE CONTACTS, not app connections
   // App connections (friend requests) should always be shown if accepted
   // Optimized batch reciprocal lookup to eliminate N+1 serial queries
+  // `source` too: deleting the number from the phone clears isDeviceContact, but it still takes both people.
+  const needsBoth = f => f.isDeviceContact || f.source === 'device_contact';
   const deviceContactFriendIds = friends
-    .filter(f => f.isDeviceContact)
+    .filter(needsBoth)
     .map(f => f.friendUserId);
 
   let reciprocalSet = new Set();
@@ -250,7 +253,7 @@ friendSchema.statics.getFriends = async function(userId, options = {}) {
   }
 
   const mutualFriends = friends.filter(friend => {
-    if (!friend.isDeviceContact) {
+    if (!needsBoth(friend)) {
       return true;
     }
     return reciprocalSet.has(friend.friendUserId);
@@ -266,6 +269,22 @@ friendSchema.statics.getFriend = async function(userId, friendUserId) {
     friendUserId,
     isDeleted: false
   }).lean();
+};
+
+/**
+ * Are these two people friends, both ways? A phone contact is one person's choice, so it needs both of them.
+ * Any other friendship was accepted by the other person. Use this before showing somebody's private things;
+ * `areFriends` below only says that the first person has the second on their list.
+ */
+friendSchema.statics.areConnected = async function(userIdA, userIdB) {
+  if ((await Block.isMutuallyBlocked(userIdA, userIdB)).anyBlocked) return false;
+  const rows = await this.find({
+    $or: [{ userId: userIdA, friendUserId: userIdB }, { userId: userIdB, friendUserId: userIdA }],
+    isDeleted: false,
+  }).select('status source').lean();
+  if (rows.some(row => row.status === 'blocked')) return false;
+  const accepted = rows.filter(row => row.status === 'accepted');
+  return accepted.length > 1 || accepted.some(row => row.source !== 'device_contact');
 };
 
 // Static method: Check if friendship exists

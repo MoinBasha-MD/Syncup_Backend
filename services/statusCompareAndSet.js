@@ -4,7 +4,7 @@ const fields = [
   'status', 'customStatus', 'statusUpdatedAt', 'statusUntil', 'wasAutoApplied',
   'primaryTimeProfileId', 'mainStatus', 'mainDuration', 'mainDurationLabel',
   'mainStartTime', 'mainEndTime', 'subStatus', 'subDuration', 'subDurationLabel',
-  'subStartTime', 'subEndTime', 'statusLocation', 'previousStatus', 'previousStatusEndTime',
+  'subStartTime', 'subEndTime', 'statusLocation', 'statusDoor', 'statusTogether', 'previousStatus', 'previousStatusEndTime',
 ];
 
 module.exports = function saveStatusIfUnchanged(user, extraFilter = {}, now = new Date()) {

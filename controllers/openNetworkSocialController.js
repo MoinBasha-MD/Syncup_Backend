@@ -26,12 +26,14 @@ const {
   resolvePlace,
 } = require('../services/openNetworkGeo');
 const { canView } = require('../utils/rippleAccess');
+const friendlyPush = require('../services/friendlyPush');
 const { toRippleSummary } = require('../utils/rippleDto');
 // hydrateSummaryExtras is the same batch avatar/support lookup the feed uses —
 // reuse it so a person's recent Ripples render identically to feed cards.
 const { profileView, hydrateSummaryExtras } = require('./openNetworkController');
 const { notifyUser } = require('../services/openNetworkNotify');
 const {
+  aroundOf,
   pairKey,
   toPersonMini,
   toPersonSummary,
@@ -46,7 +48,7 @@ const { validateEnvelope, isE2eeV2, e2eeOpenEnforced } = require('../utils/e2eeE
 const OPEN_TO = OpenNetworkProfile.OPEN_TO;
 const isDiscoverable = OpenNetworkProfile.isDiscoverable;
 const DISCOVERY_FILTER = OpenNetworkProfile.DISCOVERY_FILTER;
-const DISCOVERABLE_LIFECYCLES = ['active', 'wrapping', 'scheduled'];
+const DISCOVERABLE_LIFECYCLES = ['active', 'scheduled'];
 const DAY_MS = 24 * 60 * 60 * 1000;
 // People search shows who is around NOW — a 30-day window carried members
 // who opened the app once a month ago, which is not current availability.
@@ -271,6 +273,61 @@ const updatePresence = asyncHandler(async (req, res) => {
  *  People                                                            *
  * ------------------------------------------------------------------ */
 
+const AROUND_MINUTES = { min: 15, max: 180 };
+
+// @route PUT /api/open-network/around  { openTo, note?, minutes? } — "open to coffee for the next hour"
+const setAround = asyncHandler(async (req, res) => {
+  const profile = req.openNetworkProfile;
+  if (!isDiscoverable(profile) || !profile.home?.point?.coordinates?.length) {
+    throw err(ForbiddenError, 'Turn on nearby visibility first', 'PRESENCE_DISABLED');
+  }
+  const { openTo, note = '', minutes = 60 } = req.body || {};
+  if (!OPEN_TO.includes(openTo)) throw err(BadRequestError, `openTo must be one of: ${OPEN_TO.join(', ')}`, 'BAD_OPEN_TO');
+  if (!Number.isFinite(minutes) || minutes < AROUND_MINUTES.min || minutes > AROUND_MINUTES.max) {
+    throw err(BadRequestError, 'minutes must be from 15 to 180', 'VALIDATION');
+  }
+  profile.around = {
+    openTo, note: String(note).trim().slice(0, 60), until: new Date(Date.now() + minutes * 60 * 1000), yesTo: [],
+  };
+  profile.lastActiveAt = new Date();
+  await profile.save();
+  res.status(200).json({ success: true, around: aroundOf(profile) });
+});
+
+// @route DELETE /api/open-network/around
+const clearAround = asyncHandler(async (req, res) => {
+  req.openNetworkProfile.around = { openTo: null, note: '', until: null, yesTo: [] };
+  await req.openNetworkProfile.save();
+  res.status(200).json({ success: true, around: null });
+});
+
+// @route POST /api/open-network/around/:userId/yes — a private yes; only a yes from both connects them
+const sayYes = asyncHandler(async (req, res) => {
+  const userId = req.user.userId;
+  const otherId = String(req.params.userId);
+  if (!aroundOf(req.openNetworkProfile)) throw err(BadRequestError, 'Say what you are open to first', 'NOT_AROUND', 409);
+  await requireAvailablePeer(userId, otherId, req.user._id);
+  const other = await OpenNetworkProfile.findOne({ userId: otherId }).lean();
+  if (otherId === userId || !aroundOf(other)) throw err(NotFoundError, 'They are no longer around', 'NOT_AROUND');
+
+  await OpenNetworkProfile.updateOne({ userId }, { $addToSet: { 'around.yesTo': otherId } });
+  // Read again after writing, so two people saying yes at the same moment still find each other.
+  const theirs = await OpenNetworkProfile.findOne({ userId: otherId }).select('around').lean();
+  if (!theirs.around.yesTo.includes(userId)) return res.status(200).json({ success: true, matched: false });
+
+  const existing = await OpenConnection.findOne({ pairKey: pairKey(userId, otherId) }).select('status').lean();
+  const conn = await ensureFriendConnection(userId, otherId);
+  const chat = await OpenChat.findOrCreate(userId, otherId, conn._id);
+  if (existing?.status !== 'accepted') {
+    const people = await User.find({ userId: { $in: [userId, otherId] } }).select('userId name profileImage').lean();
+    const find = (id) => people.find((p) => p.userId === id) || { userId: id };
+    const action = { screen: 'OpenChat', params: { chatId: String(chat._id) } };
+    void friendlyPush({ toUserId: otherId, from: find(userId), kind: 'around', action });
+    void friendlyPush({ toUserId: userId, from: find(otherId), kind: 'around', action });
+  }
+  return res.status(200).json({ success: true, matched: true, chatId: String(chat._id) });
+});
+
 /** Shared batch hydration for a page of profiles → PersonSummary[]. */
 const hydratePeople = async (rows, viewerId, viewerProfile, ctx) => {
   const ids = rows.map((p) => p.userId);
@@ -329,6 +386,8 @@ const hydratePeople = async (rows, viewerId, viewerProfile, ctx) => {
       connectionId: conn ? String(conn._id) : null,
       isFriend,
       activeRippleCount: rippleCountById[p.userId] || 0,
+      viewerIsAround: !!aroundOf(viewerProfile),
+      saidYes: !!aroundOf(viewerProfile) && viewerProfile.around.yesTo.includes(p.userId),
     });
   });
 };
@@ -397,6 +456,11 @@ const listPeople = asyncHandler(async (req, res) => {
   };
   if (openTo.length) query['persona.openTo'] = { $in: openTo };
   if (interest) query['persona.interests'] = interest;
+  if (req.query.around === '1') {
+    // Only people who are around themselves can look.
+    if (!aroundOf(myProfile)) return res.status(200).json({ success: true, people: [], nextOffset: null });
+    query['around.until'] = { $gt: new Date() };
+  }
 
   // 'shared' ranks the nearest 200 by shared-interests-then-distance;
   // 'distance' is the geo order as returned.
@@ -743,6 +807,7 @@ const createConnection = asyncHandler(async (req, res) => {
   }
   if (
     conn?.status === 'declined' &&
+    conn.requesterId === userId && // the person who said no may change their mind any time
     conn.respondedAt &&
     Date.now() - new Date(conn.respondedAt).getTime() < CONNECT_COOLDOWN_MS
   ) {
@@ -834,9 +899,10 @@ const listConnections = asyncHandler(async (req, res) => {
   const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 50);
 
+  const blocked = [...(await getViewerContext(userId, req.user._id)).blockedIds];
   const query =
     status === 'incoming'
-      ? { recipientId: userId, status: 'pending' }
+      ? { recipientId: userId, status: 'pending', requesterId: { $nin: blocked } }
       : status === 'outgoing'
         ? { requesterId: userId, status: 'pending' }
         : { $or: [{ requesterId: userId }, { recipientId: userId }], status: 'accepted' };
@@ -999,7 +1065,8 @@ const listChats = asyncHandler(async (req, res) => {
   const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 50);
 
-  const rows = await OpenChat.find({ participants: userId, archivedBy: { $ne: userId } })
+  const blocked = [...(await getViewerContext(userId, req.user._id)).blockedIds];
+  const rows = await OpenChat.find({ participants: { $eq: userId, $nin: blocked }, archivedBy: { $ne: userId } })
     .sort({ 'lastMessage.at': -1, updatedAt: -1 })
     .skip(offset)
     .limit(limit + 1)
@@ -1278,6 +1345,7 @@ const sendMessage = asyncHandler(async (req, res) => {
         socketEvent: null,
         title: me?.name || 'New message',
         message: 'New message',
+        persist: false, // the chat list counts unread; stored notices came back after being read
         avatar: me?.profileImage || undefined,
         data: { chatId: String(chat._id), actorName: me?.name || 'Someone' },
       });
@@ -1378,18 +1446,22 @@ const deleteMessage = asyncHandler(async (req, res) => {
 // @route GET /api/open-network/badges — inbox + request counters
 const getBadges = asyncHandler(async (req, res) => {
   const userId = req.user.userId;
+  const blocked = [...(await getViewerContext(userId, req.user._id)).blockedIds];
   const [unreadChats, incomingRequests] = await Promise.all([
     OpenChat.countDocuments({
-      participants: userId,
+      participants: { $eq: userId, $nin: blocked },
       archivedBy: { $ne: userId },
       [`unread.${userId}`]: { $gt: 0 },
     }),
-    OpenConnection.countDocuments({ recipientId: userId, status: 'pending' }),
+    OpenConnection.countDocuments({ recipientId: userId, status: 'pending', requesterId: { $nin: blocked } }),
   ]);
   res.status(200).json({ success: true, unreadChats, incomingRequests });
 });
 
 module.exports = {
+  setAround,
+  clearAround,
+  sayYes,
   updatePersona,
   updatePresence,
   listPeople,

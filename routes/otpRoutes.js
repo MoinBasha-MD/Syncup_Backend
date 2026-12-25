@@ -3,6 +3,7 @@ const router = express.Router();
 const otpService = require('../services/otpService');
 const emailService = require('../services/emailService');
 const { verifyToken: adminVerifyToken } = require('./adminAuthRoutes');
+const { smsLimiter } = require('../middleware/securityMiddleware');
 
 const emailOTPTypes = new Set([
   'registration',
@@ -347,7 +348,7 @@ router.get('/test-email', adminVerifyToken, async (req, res) => {
  * @desc    Send an OTP to a phone number via the active SMS provider
  * @access  Public
  */
-router.post('/send-sms', async (req, res) => {
+router.post('/send-sms', smsLimiter, async (req, res) => {
   try {
     const { phoneNumber, type } = req.body;
 

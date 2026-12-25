@@ -7,7 +7,9 @@ const crypto = require('crypto');
  */
 
 // Get encryption key from environment or generate one
-const ENCRYPTION_KEY = process.env.USER_ENCRYPTION_KEY || crypto.randomBytes(32);
+// The key is 32 bytes. The usual way to write one is 64 hex digits; as plain text those are 64 bytes, which AES refuses.
+const fromEnv = (process.env.USER_ENCRYPTION_KEY || '').trim();
+const ENCRYPTION_KEY = /^[0-9a-f]{64}$/i.test(fromEnv) ? Buffer.from(fromEnv, 'hex') : fromEnv || crypto.randomBytes(32);
 
 if (!process.env.USER_ENCRYPTION_KEY) {
   console.warn('⚠️  USER_ENCRYPTION_KEY not set in .env - using temporary key (data will be lost on restart)');

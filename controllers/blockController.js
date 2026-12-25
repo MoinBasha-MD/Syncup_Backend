@@ -1,6 +1,7 @@
 const asyncHandler = require('express-async-handler');
 const Block = require('../models/blockModel');
 const User = require('../models/userModel');
+const LocationSettings = require('../models/LocationSettings');
 const ConnectionRequest = require('../models/connectionRequestModel');
 
 // @desc    Block a user
@@ -53,7 +54,7 @@ const blockUser = asyncHandler(async (req, res) => {
       blockedUserName: blockedUser.name,
       blockedUserUsername: blockedUser.username || '',
       blockedUserProfileImage: blockedUser.profileImage || '',
-      reason: reason.substring(0, 200)
+      reason: String(reason || '').substring(0, 200)
     });
     
     await block.save();
@@ -66,6 +67,18 @@ const blockUser = asyncHandler(async (req, res) => {
       ]
     });
     
+    // Live location between them stops now.
+    await Promise.all([[blocker, blockedUser], [blockedUser, blocker]].map(([from, to]) => LocationSettings.updateOne(
+      { userId: String(from._id) },
+      { $set: { 'activeSessions.$[share].isActive': false } },
+      { arrayFilters: [{ 'share.friendId': String(to._id) }] },
+    )));
+
+    // Neither may see the other's status from here on, and what they already have is cleared.
+    const { refreshStatusAudience } = require('../socketManager');
+    refreshStatusAudience(blocker);
+    refreshStatusAudience(blockedUser);
+
     // Note: We keep existing connections and chat history intact
     // Blocking only prevents new interactions, not historical data
     

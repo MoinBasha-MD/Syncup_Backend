@@ -1,10 +1,9 @@
-const cluster = require('cluster');
 const os = require('os');
 const { serverLogger } = require('../utils/loggerSetup');
 
 /**
  * Performance Optimization Middleware
- * Includes clustering, caching, and performance monitoring
+ * Includes caching and performance monitoring
  */
 
 // Performance monitoring
@@ -189,42 +188,6 @@ const optimizeConnectionPool = () => {
 };
 
 /**
- * Clustering setup for multi-core utilization
- */
-const setupClustering = () => {
-  const numCPUs = os.cpus().length;
-  const maxWorkers = Math.min(numCPUs, 8); // Limit to 8 workers max
-  
-  if (cluster.isMaster && process.env.NODE_ENV === 'production') {
-    console.log(`🚀 Master process ${process.pid} is running`);
-    console.log(`🔧 Starting ${maxWorkers} worker processes...`);
-    
-    // Fork workers
-    for (let i = 0; i < maxWorkers; i++) {
-      cluster.fork();
-    }
-    
-    // Handle worker exit
-    cluster.on('exit', (worker, code, signal) => {
-      console.log(`💥 Worker ${worker.process.pid} died (${signal || code}). Restarting...`);
-      cluster.fork();
-    });
-    
-    // Graceful shutdown
-    process.on('SIGTERM', () => {
-      console.log('🛑 Master received SIGTERM, shutting down workers...');
-      for (const id in cluster.workers) {
-        cluster.workers[id].kill();
-      }
-    });
-    
-    return true; // Master process
-  }
-  
-  return false; // Worker process or development
-};
-
-/**
  * Memory usage monitoring and cleanup
  */
 const memoryMonitor = () => {
@@ -295,7 +258,6 @@ module.exports = {
   responseCache,
   requestTimeout,
   optimizeConnectionPool,
-  setupClustering,
   memoryMonitor,
   getPerformanceStats,
   performanceOptimization

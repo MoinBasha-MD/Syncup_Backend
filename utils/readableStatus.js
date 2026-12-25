@@ -23,6 +23,9 @@ module.exports = function readableStatus(user, now = new Date()) {
     subDurationLabel: subExpired ? '' : user.subDurationLabel,
     subStartTime: subExpired ? null : user.subStartTime,
     subEndTime: subExpired ? null : user.subEndTime,
+    // How friends may reach them during this status: 'open' | 'knock' | 'closed'. Null: worked out from the status.
+    statusDoor: mainExpired ? null : (user.statusDoor || null),
+    statusTogether: mainExpired ? [] : (user.statusTogether || []),
     primaryTimeProfileId: mainExpired ? null : (user.primaryTimeProfileId || null),
   };
 };

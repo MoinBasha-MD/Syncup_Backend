@@ -7,8 +7,7 @@ const {
   updateUserStatus,
   getUserStatus,
   getSpecificUserStatus,
-  getUserStatusByPhone,
-  forceSyncStatus
+  getUserStatusByPhone
 } = require('../controllers/statusController');
 
 // Status management routes
@@ -23,8 +22,5 @@ router.get('/phone/:phoneNumber', protect, getUserStatusByPhone);
 
 // Get user status by userId (no additional limiting for reads)
 router.get('/:userId', protect, getSpecificUserStatus);
-
-// Force sync status from app to database (add update limiter)
-router.post('/sync', protect, statusUpdateLimiter, forceSyncStatus);
 
 module.exports = router;

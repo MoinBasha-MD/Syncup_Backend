@@ -22,13 +22,17 @@ const groupMessageSchema = mongoose.Schema(
       required: true,
       index: true
     },
+    // The app's id for a text send: a retry with the same id returns the saved message.
+    clientMessageId: { type: String },
     senderName: {
       type: String,
       required: true
     },
     message: {
       type: String,
-      required: true,
+      default: '',
+      // An encrypted message carries its text in the envelope, and media needs no caption.
+      required: function requiresText() { return ['text', 'system'].includes(this.messageType) && this.e2ee?.v !== 2; },
       maxlength: [5000, 'Message cannot exceed 5000 characters']
     },
     messageType: {
@@ -186,6 +190,7 @@ const groupMessageSchema = mongoose.Schema(
 groupMessageSchema.index({ groupId: 1, createdAt: -1 }); // Group messages by time
 groupMessageSchema.index({ senderId: 1, createdAt: -1 }); // Sender's messages
 groupMessageSchema.index({ groupId: 1, status: 1 }); // Message status queries
+groupMessageSchema.index({ groupId: 1, senderId: 1, clientMessageId: 1 }, { partialFilterExpression: { clientMessageId: { $exists: true } } }); // Retried sends
 groupMessageSchema.index({ groupId: 1, messageType: 1 }); // Filter by message type
 groupMessageSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 }); // Auto-delete expired messages
 groupMessageSchema.index({ message: 'text' }); // Text search in messages
@@ -260,17 +265,16 @@ groupMessageSchema.methods.setExpiration = function(durationInSeconds) {
 };
 
 // Static methods
-groupMessageSchema.statics.findGroupMessages = function(groupId, page = 1, limit = 50, userId = null) {
+/** One page of a group's messages, oldest first. Page 1 is the newest page. */
+groupMessageSchema.statics.findGroupMessages = async function(groupId, page = 1, limit = 50, userId = null) {
   const skip = (page - 1) * limit;
   const filter = {
     groupId,
     deletedAt: null,
     ...(userId ? { deletedForUsers: { $ne: userId } } : {})
   };
-  return this.find(filter)
-  .sort({ createdAt: 1 }) // ✅ FIX: Sort ASCENDING (oldest first) for inverted FlatList
-  .skip(skip)
-  .limit(limit);
+  const newestFirst = await this.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit);
+  return newestFirst.reverse();
 };
 
 groupMessageSchema.statics.searchGroupMessages = function(groupId, searchQuery) {

@@ -59,7 +59,7 @@ const allowedRecipient = async (fromUserId, toUserId) => {
     Friend.areFriends(fromUserId, toUserId),
     Block.isMutuallyBlocked(fromUserId, toUserId),
   ]);
-  return friends && !blocked;
+  return friends && !blocked.anyBlocked;
 };
 
 const isRecipient = (doc, userId) => doc.recipients.some((r) => r.userId === userId);

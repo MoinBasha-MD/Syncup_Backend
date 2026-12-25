@@ -33,7 +33,4 @@ router.get('/:id/views', storyController.getStoryViews);
 // DELETE /api/stories/:id - Delete a story
 router.delete('/:id', storyController.deleteStory);
 
-// POST /api/stories/cleanup - Clean up expired and duplicate stories
-router.post('/cleanup', storyController.cleanupStories);
-
 module.exports = router;

@@ -328,10 +328,9 @@ class OTPService {
   async createPhoneOTP(rawPhone, type, ipAddress, userAgent) {
     try {
       const phone = normalizePhoneNumber(rawPhone);
-      console.log(`📱 [OTP SERVICE] createPhoneOTP for ${phone} (${type})`);
 
       // Rate limit (reuse the same per-identifier-per-hour cap as email)
-      const MAX_OTP_PER_HOUR = 20; // TODO: 3 for production
+      const MAX_OTP_PER_HOUR = 5; // every text costs money
       const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
       const recent = await OTP.countDocuments({
         identifier: phone,

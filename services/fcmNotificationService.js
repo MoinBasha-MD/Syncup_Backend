@@ -169,7 +169,7 @@ class FCMNotificationService {
         tokens: tokens,
         android: {
           priority: 'high',
-          ttl: 60000, // 1 minute
+          ttl: 7 * 24 * 60 * 60 * 1000, // a week: a phone that was off still hears about its messages
           notification: {
             // Must match the channel the app creates; an unknown id makes
             // Android drop the notification.
@@ -374,7 +374,7 @@ class FCMNotificationService {
             : {
                 notification: {
                   channelId: 'syncup-general-channel',
-                  color: accentColor || '#8B5CF6',
+                  color: accentColor || '#6B1E2E',
                   ...(envelope.groupKey ? { tag: envelope.groupKey } : {}),
                   icon: 'ic_notification',
                   sound: 'default',
@@ -577,7 +577,8 @@ class FCMNotificationService {
         const invalidTokens = [];
         response.responses.forEach((resp, idx) => {
           if (!resp.success) {
-            invalidTokens.push(tokens[idx]);
+            // Only a token Firebase calls invalid is dropped; a passing network error must not cut a phone off.
+            if (isInvalidRegistrationToken(resp.error?.code)) invalidTokens.push(tokens[idx]);
             console.log(`❌ [FCM CALL] Token failed: ${resp.error?.code} - ${resp.error?.message}`);
           }
         });
@@ -653,7 +654,8 @@ class FCMNotificationService {
         const invalidTokens = [];
         response.responses.forEach((resp, idx) => {
           if (!resp.success) {
-            invalidTokens.push(tokens[idx]);
+            // Only a token Firebase calls invalid is dropped; a passing network error must not cut a phone off.
+            if (isInvalidRegistrationToken(resp.error?.code)) invalidTokens.push(tokens[idx]);
             console.log(`❌ [FCM DATA] Token failed: ${resp.error?.code} - ${resp.error?.message}`);
           }
         });

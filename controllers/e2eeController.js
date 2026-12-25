@@ -179,11 +179,15 @@ const getUserDevices = async (req, res) => {
       return res.status(200).json({ success: true, data: [] });
     }
 
-    const devices = await E2EEDevice.find({ userId: targetUserId, revokedAt: null })
+    // A phone not seen for two months is most likely gone; sealing to it alone would lose the message.
+    const devices = await E2EEDevice.find({
+      userId: targetUserId, revokedAt: null, lastSeenAt: { $gte: new Date(Date.now() - 60 * 24 * 60 * 60 * 1000) },
+    })
       .select('deviceId identityKey signedPreKey capabilities -_id')
       .lean();
 
-    return res.status(200).json({ success: true, data: devices });
+    // `sealed` tells the app this server handles encrypted messages fully (replies, group text), so it may start.
+    return res.status(200).json({ success: true, sealed: 2, data: devices });
   } catch (error) {
     console.error('❌ [E2EE] getUserDevices error:', error.message);
     return res.status(500).json({ success: false, message: 'Failed to fetch devices' });

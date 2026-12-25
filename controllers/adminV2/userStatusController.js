@@ -48,11 +48,7 @@ const recordHistory = async (user, status, customStatus, statusUntil) => {
 
 const emitStatus = async (req, user, status, customStatus, statusUntil) => {
   try {
-    await broadcastStatusUpdate(
-      user,
-      { status, customStatus: customStatus || '', statusUntil, mainStatus: status },
-      { visibility: 'all_contacts' },
-    );
+    await broadcastStatusUpdate(user);
   } catch (error) {
     console.error('⚠️ [ADMIN STATUS] broadcast failed:', error.message);
   }

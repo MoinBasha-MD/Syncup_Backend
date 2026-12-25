@@ -132,10 +132,8 @@ const togglePublicStatus = async (req, res) => {
     // Update privacy settings
     const privacySettings = await StatusPrivacy.findOneAndUpdate(
       { userId, isDefault: true },
-      { 
-        allowPublicDialerLookup: enabled,
-      },
-      { new: true, upsert: true }
+      { $set: { allowPublicDialerLookup: enabled } },
+      { new: true, upsert: true, setDefaultsOnInsert: true }
     );
 
     console.log(`🔒 [PUBLIC STATUS] User ${req.user.userId} set public dialer lookup: ${enabled}`);

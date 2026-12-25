@@ -8,6 +8,7 @@ const Page = require('../models/Page');
 const User = require('../models/userModel');
 const { BadRequestError } = require('../utils/errorClasses');
 const { toRippleSummary } = require('../utils/rippleDto');
+const { aroundOf } = require('../utils/openNetworkPeopleDto');
 const {
   cellSizeForZoom,
   normalizeBbox,
@@ -24,7 +25,7 @@ const {
   getFeedSortField,
 } = require('../services/openNetworkFeed');
 
-const DISCOVERABLE_LIFECYCLES = ['active', 'wrapping', 'scheduled'];
+const DISCOVERABLE_LIFECYCLES = ['active', 'scheduled'];
 const RIPPLE_TYPES = ['activity', 'question', 'request', 'plan', 'event', 'interest', 'alert', 'project'];
 const parseRippleTypes = (value) => {
   const types = String(value || '').split(',').map((type) => type.trim()).filter(Boolean);
@@ -62,6 +63,7 @@ const profileView = (p) => {
   },
   reputation: p.reputation,
   persona: p.persona || null,
+  around: aroundOf(p),
   home: p.home
     ? {
         city: p.home.city || '',
@@ -109,6 +111,7 @@ const clearHomeAndActivity = (profile) => {
     updatedAt: null,
   };
   profile.lastActiveAt = null;
+  profile.around = { openTo: null, note: '', until: null, yesTo: [] };
 };
 
 const leaveOpenNetwork = asyncHandler(async (req, res) => {
@@ -245,7 +248,7 @@ const sectionClauses = async (section, userId, ctx, memberIds = []) => {
   switch (section) {
     case 'live':
       // Shorts are posts, not happenings — they never read as "live".
-      return [{ lifecycle: { $in: ['active', 'wrapping'] } }, { kind: { $ne: 'short' } }];
+      return [{ lifecycle: 'active' }, { kind: { $ne: 'short' } }];
     case 'memories':
       return [{ lifecycle: 'memory' }];
     case 'yours':
@@ -346,7 +349,7 @@ const getViewport = asyncHandler(async (req, res) => {
     Ripple.countDocuments({
       $and: [
         ...baseMatch.$and,
-        { lifecycle: { $in: ['active', 'wrapping'] }, kind: { $ne: 'short' } },
+        { lifecycle: 'active', kind: { $ne: 'short' } },
       ],
     }),
     Ripple.countDocuments({
@@ -424,7 +427,7 @@ const getViewport = asyncHandler(async (req, res) => {
               $cond: [
                 {
                   $and: [
-                    { $in: ['$lifecycle', ['active', 'wrapping']] },
+                    { $eq: ['$lifecycle', 'active'] },
                     { $ne: ['$kind', 'short'] },
                   ],
                 },
@@ -496,7 +499,7 @@ const getPulse = asyncHandler(async (req, res) => {
   };
   // Active/scheduled is the set "activity" claims are made over.
   const activeOrScheduled = { ...base, lifecycle: { $in: ['active', 'scheduled'] } };
-  const liveLifecycle = { ...base, lifecycle: { $in: ['active', 'wrapping'] } };
+  const liveLifecycle = { ...base, lifecycle: 'active' };
 
   const [
     activeRipples,
@@ -725,7 +728,7 @@ const getFeed = asyncHandler(async (req, res) => {
   switch (section) {
     case 'live':
       clauses.push(visibility, {
-        lifecycle: { $in: ['active', 'wrapping'] },
+        lifecycle: 'active',
         kind: { $ne: 'short' },
       });
       break;
@@ -754,7 +757,12 @@ const getFeed = asyncHandler(async (req, res) => {
       const rows = await Rippler.find({ userId, status: 'invited' })
         .select('rippleId')
         .lean();
-      clauses.push({ _id: { $in: rows.map((r) => r.rippleId) }, lifecycle: { $in: ['active', 'scheduled'] } });
+      clauses.push({
+        _id: { $in: rows.map((r) => r.rippleId) },
+        lifecycle: { $in: ['active', 'scheduled'] },
+        hostUserId: { $nin: [...ctx.blockedIds] },
+        'moderation.reviewStatus': { $ne: 'under_review' },
+      });
       break;
     }
     // Friends' Ripples, the ones you joined and your own — this used to be the same broad

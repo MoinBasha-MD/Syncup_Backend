@@ -7,6 +7,8 @@ const { isValidObjectId } = require('mongoose');
 const { isValidTimezone, localDate, nextWindow } = require('../utils/primaryTimeClock');
 const { validateProfileInput } = require('../utils/primaryTimeInput');
 const saveStatusIfUnchanged = require('../services/statusCompareAndSet');
+const recordStatus = require('../services/statusHistoryLog');
+const { leaveTogether } = require('../services/statusTogether');
 
 /**
  * Push a lightweight "resync your alarms/profile cache" signal to the owner's
@@ -276,7 +278,7 @@ exports.activateProfile = async (req, res) => {
     // multiple schedules can be enabled for different time windows)
     const profile = await PrimaryTimeProfile.findOneAndUpdate(
       { _id: id, userId },
-      { $set: { isEnabled: true } },
+      { $set: { isEnabled: true, skipUntil: null } },
       { new: true }
     );
 
@@ -328,6 +330,8 @@ exports.activateProfile = async (req, res) => {
 
           // Set hierarchical fields (same as Quick tab)
           user.mainStatus = profile.status;
+          user.statusDoor = null; // worked out from the status
+          await leaveTogether(user);
           user.mainDuration = durationMinutes;
           user.mainDurationLabel = `${durationMinutes} minutes`;
           user.mainStartTime = now;
@@ -356,29 +360,8 @@ exports.activateProfile = async (req, res) => {
           }
           statusApplied = true;
 
-          // Broadcast via socketManager (contact-filtered, same as Quick tab)
-          try {
-            const socketManager = require('../socketManager');
-            const statusData = {
-              status: user.status,
-              customStatus: user.customStatus,
-              statusUntil: user.statusUntil,
-              statusLocation: user.statusLocation,
-              mainStatus: user.mainStatus,
-              mainDuration: user.mainDuration,
-              mainDurationLabel: user.mainDurationLabel,
-              mainStartTime: user.mainStartTime,
-              mainEndTime: user.mainEndTime,
-              subStatus: user.subStatus,
-              subDuration: user.subDuration,
-              subDurationLabel: user.subDurationLabel,
-              subStartTime: user.subStartTime,
-              subEndTime: user.subEndTime,
-            };
-            socketManager.broadcastStatusUpdate(user, statusData);
-          } catch (socketErr) {
-            console.error('⚠️ [PRIMARY TIME] Socket broadcast error:', socketErr.message);
-          }
+          await recordStatus({ user, label: profile.status, start: now, end: endTime, source: 'primary_time' });
+          socketManager.broadcastStatusUpdate(user);
 
           // Signal the owner's device(s) to apply the device ringer mode
           await primaryTimeScheduler.pushDeviceSignal(user, profile, 'apply');
@@ -453,6 +436,9 @@ exports.deactivateProfile = async (req, res) => {
 
           // Clear hierarchical fields
           user.mainStatus = 'Available';
+          user.statusDoor = null;
+          await leaveTogether(user);
+          user.statusLocation = { placeName: '', coordinates: {}, address: '', shareWithContacts: false, timestamp: now };
           user.mainDuration = 0;
           user.mainDurationLabel = '';
           user.mainStartTime = null;
@@ -469,29 +455,10 @@ exports.deactivateProfile = async (req, res) => {
             return res.json({ success: true, message: 'Schedule disabled', profile });
           }
 
-          // Broadcast via socketManager (contact-filtered, same as Quick tab)
-          try {
-            const socketManager = require('../socketManager');
-            const statusData = {
-              status: 'Available',
-              customStatus: '',
-              statusUntil: null,
-              statusLocation: user.statusLocation,
-              mainStatus: 'Available',
-              mainDuration: 0,
-              mainDurationLabel: '',
-              mainStartTime: null,
-              mainEndTime: null,
-              subStatus: null,
-              subDuration: 0,
-              subDurationLabel: '',
-              subStartTime: null,
-              subEndTime: null,
-            };
-            socketManager.broadcastStatusUpdate(user, statusData);
-          } catch (socketErr) {
-            console.error('⚠️ [PRIMARY TIME] Socket broadcast error:', socketErr.message);
-          }
+          await recordStatus({ user, label: '', start: now });
+          socketManager.broadcastStatusUpdate(user);
+          // Friends who asked to be told when this status ends
+          require('../services/statusExpirationService').notifyPendingIntentSenders(user).catch(() => {});
 
           // Signal the owner's device(s) to restore the original ringer mode
           await primaryTimeScheduler.pushDeviceSignal(user, profile, 'restore');

@@ -6,8 +6,7 @@ const {
   createPost: createStatusPost,
   getUserPost,
   getContactsPosts,
-  deletePost: deleteStatusPost,
-  cleanupExpiredPosts
+  deletePost: deleteStatusPost
 } = require('../controllers/postController');
 
 const {
@@ -61,11 +60,6 @@ router.get('/contacts', protect, getContactsPosts);
 // @desc    Delete user's status post
 // @access  Private
 router.delete('/status/:postId', protect, deleteStatusPost);
-
-// @route   POST /api/posts/cleanup
-// @desc    Cleanup expired posts (for scheduled jobs)
-// @access  Private
-router.post('/cleanup', protect, cleanupExpiredPosts);
 
 // ===== NEW FEED POST ROUTES (Photo/Video posts) =====
 // @route   POST /api/posts/create

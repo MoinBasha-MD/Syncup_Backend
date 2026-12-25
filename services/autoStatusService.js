@@ -179,20 +179,7 @@ class AutoStatusService {
             // user hides their status from. `saved` carries the new
             // statusChangedAt that clients order updates by.
             try {
-              require('../socketManager').broadcastStatusUpdate(saved, {
-                status: user.status,
-                customStatus: user.customStatus,
-                statusUntil: user.statusUntil,
-                statusLocation: user.statusLocation,
-                mainStatus: user.mainStatus,
-                mainStartTime: user.mainStartTime,
-                mainEndTime: user.mainEndTime,
-                subStatus: null,
-                subDuration: 0,
-                subDurationLabel: '',
-                subStartTime: null,
-                subEndTime: null,
-              });
+              require('../socketManager').broadcastStatusUpdate(saved);
               console.log(`📡 [AUTO-STATUS] Broadcasted status update for ${userId}`);
             } catch (socketError) {
               console.error(`❌ [AUTO-STATUS] Socket broadcast error:`, socketError.message);

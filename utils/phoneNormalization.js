@@ -153,12 +153,6 @@ function createPhoneNumberQuery(phoneNumbers) {
 
   console.log(`📞 [PHONE NORMALIZATION] Original: ${phoneNumbers.length} numbers, Expanded to: ${allFormats.size} formats`);
   
-  // Log sample formats for debugging
-  if (phoneNumbers.length > 0) {
-    const sampleFormats = normalizePhoneNumber(phoneNumbers[0]);
-    console.log(`📞 [SAMPLE] "${phoneNumbers[0]}" → [${sampleFormats.slice(0, 5).join(', ')}...]`);
-  }
-
   return {
     phoneNumber: { $in: Array.from(allFormats) }
   };

@@ -4,6 +4,10 @@
  */
 const { projectState } = require('../services/openNetworkGeo');
 
+/** About 1 km: enough to browse a map by, not enough to find a door. */
+const roughly = (degrees) => Math.round(degrees * 100) / 100;
+const areaOf = (place) => [place?.neighborhood, place?.city].filter(Boolean).join(', ') || place?.label || '';
+
 const toIso = (d) => (d ? new Date(d).toISOString() : null);
 
 /**
@@ -16,6 +20,7 @@ const toIso = (d) => (d ? new Date(d).toISOString() : null);
  * @param {string} [opts.viewerUserId]     for the 'Yours' badge
  * @param {string|null} [opts.ownerAvatar] host's profile image URL
  * @param {boolean} [opts.supportedByMe]   viewer already supports this
+ * @param {boolean} [opts.exact]           viewer takes part, so may see the precise spot (the host always may)
  */
 const toRippleSummary = (ripple, opts = {}) => {
   const {
@@ -26,6 +31,7 @@ const toRippleSummary = (ripple, opts = {}) => {
     ownerAvatar = null,
     supportedByMe = false,
   } = opts;
+  const exact = opts.exact === true || (!!viewerUserId && ripple.hostUserId === viewerUserId);
 
   const state = projectState(ripple);
   const isFull =
@@ -49,7 +55,7 @@ const toRippleSummary = (ripple, opts = {}) => {
     ownerName: ripple.hostName,
     ownerIsPage: !!ripple.hostIsPage,
     ownerAvatar,
-    placeLabel: ripple.reach === 'online' ? 'Online' : ripple.place?.label || '',
+    placeLabel: ripple.reach === 'online' ? 'Online' : exact ? ripple.place?.label || '' : areaOf(ripple.place),
     distanceKm,
     startAt: toIso(ripple.startAt),
     expiresAt: toIso(ripple.expiresAt),
@@ -67,7 +73,7 @@ const toRippleSummary = (ripple, opts = {}) => {
     reason,
     coordinates:
       ripple.lat != null && ripple.lng != null
-        ? { lat: ripple.lat, lng: ripple.lng }
+        ? exact ? { lat: ripple.lat, lng: ripple.lng } : { lat: roughly(ripple.lat), lng: roughly(ripple.lng) }
         : null,
     /**
      * First attached photo/video, for the card thumbnail. Deliberately a single
@@ -88,4 +94,4 @@ const toRippleSummary = (ripple, opts = {}) => {
   };
 };
 
-module.exports = { toRippleSummary };
+module.exports = { toRippleSummary, areaOf };

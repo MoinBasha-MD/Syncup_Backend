@@ -1,5 +1,7 @@
 const asyncHandler = require('express-async-handler');
+const { createPhoneNumberQuery } = require('../utils/phoneNormalization');
 const User = require('../models/userModel');
+const StatusPrivacy = require('../models/statusPrivacyModel');
 const ConnectionRequest = require('../models/connectionRequestModel');
 const Block = require('../models/blockModel');
 const { checkRateLimit } = require('../services/rateLimitService');
@@ -642,14 +644,6 @@ const getConnections = asyncHandler(async (req, res) => {
     const userId = req.user.userId;
     const { page = 1, limit = 50 } = req.query;
     
-    console.log(`🔍 [PRIVACY DEBUG] Getting connections for user ${userId}`);
-    console.log(`🔍 [PRIVACY DEBUG] Request user object:`, {
-      id: req.user.id,
-      userId: req.user.userId,
-      name: req.user.name,
-      phoneNumber: req.user.phoneNumber
-    });
-    
     // Find user and populate app connections
     const user = await User.findOne({ userId }, 'appConnections userId name phoneNumber');
     
@@ -659,48 +653,22 @@ const getConnections = asyncHandler(async (req, res) => {
       throw new Error('User not found');
     }
     
-    console.log(`🔍 [PRIVACY DEBUG] Found user:`, {
-      _id: user._id,
-      userId: user.userId,
-      name: user.name,
-      phoneNumber: user.phoneNumber,
-      totalAppConnections: user.appConnections.length
-    });
-    
-    // Log all app connections for debugging
-    console.log(`🔍 [PRIVACY DEBUG] All app connections for user ${userId}:`, 
-      user.appConnections.map(conn => ({
-        userId: conn.userId,
-        name: conn.name,
-        status: conn.status,
-        connectionDate: conn.connectionDate
-      }))
-    );
-    
     // Get accepted connections
     const connections = user.appConnections
       .filter(conn => conn.status === 'accepted')
       .sort((a, b) => new Date(b.connectionDate) - new Date(a.connectionDate))
       .slice((parseInt(page) - 1) * parseInt(limit), parseInt(page) * parseInt(limit));
     
-    console.log(`🔍 [PRIVACY DEBUG] Filtered accepted connections:`, 
-      connections.map(conn => ({
-        userId: conn.userId,
-        name: conn.name,
-        status: conn.status
-      }))
-    );
-    
     // Fetch live user data for each connection to get current profile images
     const connectionUserIds = connections.map(conn => conn.userId);
     const connectionUsers = await User.find(
       { userId: { $in: connectionUserIds } },
-      'userId name username profileImage phoneNumber isOnline lastSeen status customStatus statusUntil'
+      'userId name username profileImage isOnline lastSeen status customStatus statusUntil mainStatus mainEndTime subStatus subEndTime'
     ).lean();
     
     // Create a map for quick lookup
     const userDataMap = new Map();
-    connectionUsers.forEach(u => {
+    (await StatusPrivacy.projectStatusesForViewer(connectionUsers, req.user._id)).forEach(u => {
       userDataMap.set(u.userId, u);
     });
     
@@ -712,7 +680,6 @@ const getConnections = asyncHandler(async (req, res) => {
         name: liveUserData?.name || conn.name,
         username: liveUserData?.username || conn.username || '',
         profileImage: liveUserData?.profileImage || '', // ✅ LIVE profile image from User model
-        phoneNumber: liveUserData?.phoneNumber || '',
         connectedAt: conn.connectionDate,
         isActive: true,
         isOnline: liveUserData?.isOnline || false,
@@ -722,19 +689,6 @@ const getConnections = asyncHandler(async (req, res) => {
         statusUntil: liveUserData?.statusUntil || null
       };
     });
-    
-    console.log(`🔍 [PRIVACY DEBUG] Final response connections:`, {
-      count: formattedConnections.length,
-      userIds: formattedConnections.map(c => c.userId),
-      requestingUser: userId
-    });
-    
-    // CRITICAL PRIVACY CHECK: Ensure we're only returning connections for the authenticated user
-    if (formattedConnections.length > 0) {
-      console.log(`🔍 [PRIVACY DEBUG] FINAL PRIVACY VALIDATION - User ${userId} is seeing connections to:`, 
-        formattedConnections.map(c => `${c.name} (${c.userId})`).join(', ')
-      );
-    }
     
     res.status(200).json({
       success: true,
@@ -936,7 +890,7 @@ const checkFriendshipByPhone = asyncHandler(async (req, res) => {
     console.log(`📞 [CHECK FRIENDSHIP] Checking friendship for phone: ${phoneNumber}`);
 
     // Find user by phone number
-    const targetUser = await User.findOne({ phoneNumber });
+    const targetUser = await User.findOne(createPhoneNumberQuery([phoneNumber]));
 
     if (!targetUser) {
       console.log(`📞 [CHECK FRIENDSHIP] User not found for phone: ${phoneNumber}`);
@@ -964,17 +918,8 @@ const checkFriendshipByPhone = asyncHandler(async (req, res) => {
 
     // Check canonical Friend model for actual friendship
     const Friend = require('../models/Friend');
-    const friendship = await Friend.findOne({
-      $or: [
-        { userId: currentUserId, friendUserId: targetUserId, status: 'accepted', isDeleted: { $ne: true } },
-        { userId: targetUserId, friendUserId: currentUserId, status: 'accepted', isDeleted: { $ne: true } }
-      ]
-    }).lean();
-
-    const areFriends = !!friendship;
-    const isMutual = !!friendship;
-
-    console.log(`📞 [CHECK FRIENDSHIP] Result - areFriends: ${areFriends}, isMutual: ${isMutual}`);
+    const isMutual = await Friend.areConnected(currentUserId, targetUserId);
+    const areFriends = isMutual || await Friend.areFriends(currentUserId, targetUserId);
 
     res.status(200).json({
       success: true,

@@ -276,7 +276,19 @@ const adminSessionLimiter = rateLimit({
   }
 });
 
+/** At most `max` per person in `minutes`; requests that were refused do not count. */
+const perPerson = (max, minutes, message) => rateLimit({
+  windowMs: minutes * 60 * 1000,
+  max,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.userId || req.ip,
+  skipFailedRequests: true,
+  handler: (req, res) => res.status(429).json({ success: false, code: 'RATE_LIMITED', message }),
+});
+
 module.exports = {
+  perPerson,
   postCreationLimiter,
   commentLimiter,
   likeLimiter,

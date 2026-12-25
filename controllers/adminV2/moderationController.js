@@ -27,6 +27,7 @@ const severityFor = (report) => report.severity || SEVERITY_BY_REASON[report.rea
 
 const toReport = (report, ripple) => ({
   id: String(report._id),
+  subject: report.subject || 'ripple',
   rippleId: String(report.rippleId),
   eventId: report.eventId ? String(report.eventId) : null,
   reporterId: report.reporterId,
@@ -80,12 +81,18 @@ const resolveReports = handle(async (req, res) => {
     return fail(res, 400, 'BAD_REQUEST', 'action must be dismiss or remove');
   }
 
-  const ripple = await Ripple.findById(rippleId);
-  if (!ripple) return fail(res, 404, 'NOT_FOUND', 'Ripple not found');
-
   const reviewedBy = String(req.admin?._id || req.session?.adminUser?.userId || 'admin');
   const reviewedAt = new Date();
   const status = action === 'remove' ? 'actioned' : 'dismissed';
+
+  const ripple = await Ripple.findById(rippleId);
+  if (!ripple) {
+    // A report about a person or a group has nothing to take down; acting on the account is done from the user's page.
+    const closed = await RippleReport.updateMany(
+      { rippleId, subject: { $in: ['user', 'group'] }, status: { $in: ['open', 'reviewing'] } }, { $set: { status, reviewedBy, reviewedAt } });
+    if (!closed.matchedCount) return fail(res, 404, 'NOT_FOUND', 'Ripple not found');
+    return ok(res, { rippleId, action });
+  }
 
   await RippleReport.updateMany(
     { rippleId: ripple._id, status: { $in: ['open', 'reviewing'] } },
