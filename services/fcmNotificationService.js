@@ -179,7 +179,7 @@ class FCMNotificationService {
             defaultSound: false,
             defaultVibrateTimings: false,
             defaultLightSettings: false,
-            color: '#007AFF', // Blue notification color
+            color: '#6E1229', // the app's wine red
             icon: 'ic_notification',
             tag: String(messageData.senderId || ''),
             visibility: 'public'
@@ -457,7 +457,7 @@ class FCMNotificationService {
           notification: {
             sound: 'default',
             channelId: 'syncup-general-channel',
-            color: '#007AFF'
+            color: '#6E1229'
           }
         },
         apns: {
@@ -535,9 +535,9 @@ class FCMNotificationService {
           callId: String(callData.callId),
           callerId: String(callData.callerId),
           callerName: String(callData.callerName || 'Unknown'),
-          callerAvatar: String(callData.callerAvatar || ''),
+          callerAvatar: String(withMediaToken(callData.callerAvatar || '', userId)), // signed: a phone just woken has no token yet
           receiverName: String(callData.receiverName || ''),
-          receiverAvatar: String(callData.receiverAvatar || ''),
+          receiverAvatar: String(withMediaToken(callData.receiverAvatar || '', userId)),
           callType: String(callData.callType), // 'voice' or 'video'
           // 'p2p'|'livekit' — lets a cold-started app expect the envelope via
           // call:resume instead of an offer (envelope itself never rides FCM).

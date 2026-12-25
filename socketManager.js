@@ -28,6 +28,7 @@ const Notification = require('./models/Notification');
 const GroupChat = require('./models/groupChatModel');
 const LocationSettings = require('./models/LocationSettings');
 const { createTypingRelay } = require('./services/typingRelay');
+const { deliverLate } = require('./services/deliverLate');
 
 // Typing presence relay. broadcastToUser is looked up when a notice is sent, not when this module loads.
 const typingRelay = createTypingRelay({
@@ -354,66 +355,75 @@ const initializeSocketIO = (server) => {
       totalActive: connectionStats.activeConnections
     });
     
-    // ✅ Set user as online in database
-    try {
-      await User.findByIdAndUpdate(userObjectId, {
-        isOnline: true,
-        lastSeen: new Date(),
-        socketId: socket.id
-      });
-      console.log(`✅ [ONLINE STATUS] User ${userName} set to ONLINE`);
-    } catch (error) {
-      console.error('❌ [ONLINE STATUS] Error setting user online:', error);
-    }
-    
-    // 🤖 AI-to-AI Communication: Set AI online
-    try {
-      await AIMessageService.setAIOnline(userId, socket.id);
-    } catch (error) {
-      console.error('Error setting AI online:', error);
-    }
-    
-    // Tell friends they are online, and give them everyone's status as they may see it.
-    try {
-      const me = await User.findById(socket.user.id).select('userId phoneNumber contacts').lean();
-      if (me) {
-        await sendPresence(me, true);
-        socket.emit('contacts_status_initial', { contacts: await statusSnapshotFor(me) });
-      }
-    } catch (error) {
-      console.error('❌ [STATUS] Could not send the first statuses:', error.message);
-    }
-
-    // ── Deliver pending unread notifications on connect ──────────────────────
-    // When a user reconnects (app resume, network recovery), push any durable
-    // notifications they haven't seen yet so they don't miss messages/calls
-    // that arrived while they were offline (FCM may have been dropped).
-    try {
-      const pendingNotifications = await Notification.find({
-        userId,
-        isRead: false
-      })
-      .sort({ createdAt: -1 })
-      .limit(20)
-      .lean();
-
-      if (pendingNotifications.length > 0) {
-        console.log(`📬 [PENDING NOTIFICATIONS] Delivering ${pendingNotifications.length} unread notification(s) to ${userName}`);
-        socket.emit('notifications:pending', {
-          count: pendingNotifications.length,
-          notifications: pendingNotifications.map(n => ({
-            id: n._id.toString(),
-            type: n.type,
-            fromUserId: n.fromUserId,
-            message: n.message,
-            data: n.data || {},
-            createdAt: n.createdAt
-          }))
+    // Beside this handler, never before its end: the listeners below have to be there first. What a phone says right after
+    // connecting would be lost otherwise, such as the question about the call it was woken for.
+    let welcoming = true;
+    void (async () => {
+      // ✅ Set user as online in database
+      try {
+        await User.findByIdAndUpdate(userObjectId, {
+          isOnline: true,
+          lastSeen: new Date(),
+          socketId: socket.id
         });
+        console.log(`✅ [ONLINE STATUS] User ${userName} set to ONLINE`);
+      } catch (error) {
+        console.error('❌ [ONLINE STATUS] Error setting user online:', error);
       }
-    } catch (pendingErr) {
-      console.error('❌ [PENDING NOTIFICATIONS] Error delivering pending notifications:', pendingErr);
-    }
+
+      // What waited for this phone is delivered now. (broadcastToUser: this handler has an emitToUser of its own further down.)
+      deliverLate(userId, broadcastToUser).catch((error) => console.error('❌ Could not mark waiting messages as delivered:', error.message));
+    
+      // 🤖 AI-to-AI Communication: Set AI online
+      try {
+        await AIMessageService.setAIOnline(userId, socket.id);
+      } catch (error) {
+        console.error('Error setting AI online:', error);
+      }
+    
+      // Tell friends they are online, and give them everyone's status as they may see it.
+      try {
+        const me = await User.findById(socket.user.id).select('userId phoneNumber contacts').lean();
+        if (me && socket.connected) {
+          await sendPresence(me, true);
+          socket.emit('contacts_status_initial', { contacts: await statusSnapshotFor(me) });
+        }
+      } catch (error) {
+        console.error('❌ [STATUS] Could not send the first statuses:', error.message);
+      }
+
+      // ── Deliver pending unread notifications on connect ──────────────────────
+      // When a user reconnects (app resume, network recovery), push any durable
+      // notifications they haven't seen yet so they don't miss messages/calls
+      // that arrived while they were offline (FCM may have been dropped).
+      try {
+        const pendingNotifications = await Notification.find({
+          userId,
+          isRead: false
+        })
+        .sort({ createdAt: -1 })
+        .limit(20)
+        .lean();
+
+        if (pendingNotifications.length > 0) {
+          console.log(`📬 [PENDING NOTIFICATIONS] Delivering ${pendingNotifications.length} unread notification(s) to ${userName}`);
+          socket.emit('notifications:pending', {
+            count: pendingNotifications.length,
+            notifications: pendingNotifications.map(n => ({
+              id: n._id.toString(),
+              type: n.type,
+              fromUserId: n.fromUserId,
+              message: n.message,
+              data: n.data || {},
+              createdAt: n.createdAt
+            }))
+          });
+        }
+      } catch (pendingErr) {
+        console.error('❌ [PENDING NOTIFICATIONS] Error delivering pending notifications:', pendingErr);
+      }
+      welcoming = false;
+    })();
 
     // Handle disconnection with detailed logging
     socket.on('disconnect', async (reason) => {
@@ -2311,6 +2321,7 @@ const initializeSocketIO = (server) => {
 
     // 📬 PENDING NOTIFICATIONS: Client requests unread notifications (e.g. on app resume)
     socket.on('request_pending_notifications', async () => {
+      if (welcoming) return; // they are on their way
       try {
         console.log(`📬 [PENDING NOTIFICATIONS] Request from ${userName} (${userId})`);
 

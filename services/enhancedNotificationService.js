@@ -99,7 +99,7 @@ class EnhancedNotificationService {
           priority: 'high',
           notification: {
             icon: 'ic_notification',
-            color: '#007AFF',
+            color: '#6E1229',
             sound: 'mess_tone',
             clickAction: 'FLUTTER_NOTIFICATION_CLICK'
           }
