@@ -73,6 +73,7 @@ class EnhancedNotificationService {
             senderName: sender.name,
             senderProfileImage: senderAvatar,
             messageType: message.messageType,
+            viaMaya: message.viaMaya,
             timestamp: new Date().toISOString()
           }
         });
@@ -128,6 +129,7 @@ class EnhancedNotificationService {
           chatId: senderId,
           senderName: sender.name,
           senderProfileImage: senderAvatar,
+          viaMaya: message.viaMaya,
           timestamp: new Date().toISOString()
         },
         senderProfileImage: senderAvatar,
@@ -165,7 +167,8 @@ class EnhancedNotificationService {
         senderName: sender.name,
         senderProfileImage: senderAvatar,
         messageId: message._id,
-        messagePreview: this.formatMessagePreview(message)
+        messagePreview: this.formatMessagePreview(message),
+        viaMaya: message.viaMaya === true
         }, { excludeToken })
       )).then((fcmResult) => {
         if (fcmResult.success) {

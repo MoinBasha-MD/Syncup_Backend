@@ -12,10 +12,11 @@ const intentNotificationSchema = new mongoose.Schema({
     index: true
   },
   // call/text/emergency/wave/nudge are signals the receiver sees. 'free' is a private
-  // watch ("tell me when their status ends"): only its sender ever sees it.
+  // watch ("tell me when their status ends"): only its sender ever sees it. 'joined' is written by the server when
+  // somebody takes part in a status.
   intentType: {
     type: String,
-    enum: ['call', 'text', 'emergency', 'wave', 'nudge', 'free'],
+    enum: ['call', 'text', 'emergency', 'wave', 'nudge', 'free', 'joined'],
     required: true
   },
   // A knock is a 'call' with a reason, and the other person's answer to it.

@@ -442,6 +442,7 @@ const sendGroupMessage = asyncHandler(async (req, res) => {
         timestamp: groupMessage.createdAt,
         status: 'delivered',
         groupId: groupId,
+        groupName: groupChat.groupName, // the notification is made from this event
         senderName: groupMessage.senderName,
         isGroupMessage: true,
         ...(groupMessage.e2ee && groupMessage.e2ee.v === 2 ? { e2ee: groupMessage.e2ee } : {})

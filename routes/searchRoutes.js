@@ -5,19 +5,24 @@ const User = require('../models/userModel');
 const Page = require('../models/Page');
 const PageFollower = require('../models/PageFollower');
 const Friend = require('../models/Friend');
+const Block = require('../models/blockModel');
 
 const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** How many somebody may ask for at once. Without an end, two letters would hand out everybody. */
+const atMost = (wanted, usual, most) => Math.min(Math.max(parseInt(wanted, 10) || usual, 1), most);
+/** Whoever blocked me or was blocked by me: we do not find each other. */
+const blockedWith = async (userId) => (await Block.find({ $or: [{ blockerId: userId }, { blockedUserId: userId }] }).select('blockerId blockedUserId').lean())
+  .map((block) => (block.blockerId === userId ? block.blockedUserId : block.blockerId));
 
 // @route   POST /api/search/unified
 // @desc    Unified search for people, pages, and suggestions
 // @access  Private
 router.post('/unified', protect, async (req, res) => {
   try {
-    const { query, types = ['all'], limit = 4 } = req.body;
+    const { query, types = ['all'] } = req.body;
+    const limit = atMost(req.body.limit, 4, 20);
     const userId = req.user.userId; // Use UUID string (Friend model stores userId, not _id)
     const currentObjectId = req.user._id.toString(); // Mongo _id for User collection queries
-
-    console.log(`🔍 [UNIFIED SEARCH] Query: "${query}", Types: ${types}, User: ${userId}`);
 
     const results = {
       people: { results: [], total: 0 },
@@ -53,8 +58,6 @@ router.post('/unified', protect, async (req, res) => {
       results.pages = pageResults;
     }
 
-    console.log(`✅ [UNIFIED SEARCH] Found: ${results.people.total} people, ${results.pages.total} pages`);
-
     res.json({
       success: true,
       data: results
@@ -74,7 +77,8 @@ router.post('/unified', protect, async (req, res) => {
 // @access  Private
 router.post('/pages', protect, async (req, res) => {
   try {
-    const { query, category, limit = 20, offset = 0 } = req.body;
+    const { query, category, offset = 0 } = req.body;
+    const limit = atMost(req.body.limit, 20, 50);
     const userId = req.user._id;
 
     console.log(`🔍 [PAGE SEARCH] Query: "${query}", Category: ${category}, User: ${userId}`);
@@ -162,10 +166,7 @@ router.post('/pages', protect, async (req, res) => {
 router.get('/suggestions', protect, async (req, res) => {
   try {
     const userId = req.user.userId;
-    const limit = parseInt(req.query.limit) || 10;
-
-    console.log(`✨ [SUGGESTIONS] Getting suggestions for user: ${userId}`);
-
+    const limit = atMost(req.query.limit, 10, 50);
     const suggestions = await getSuggestions(userId, limit);
 
     res.json({
@@ -194,7 +195,8 @@ async function searchPeople(userId, currentObjectId, query, limit) {
         { email: { $regex: `^${safeQuery}$`, $options: 'i' } }
       ],
       isPublic: true,
-      _id: { $ne: currentObjectId }
+      _id: { $ne: currentObjectId },
+      userId: { $nin: await blockedWith(userId) }
     };
 
     const total = await User.countDocuments(searchQuery);
@@ -206,10 +208,6 @@ async function searchPeople(userId, currentObjectId, query, limit) {
 
     // Get friendship status for each user using UUID userId
     const userIds = users.map(u => u.userId);
-    
-    console.log(`🔍 [SEARCH DEBUG] Checking friendships for userId: ${userId}`);
-    console.log(`🔍 [SEARCH DEBUG] Checking against userIds:`, userIds);
-    
     const friendships = await Friend.find({
       $or: [
         { userId: userId, friendUserId: { $in: userIds } },
@@ -218,22 +216,12 @@ async function searchPeople(userId, currentObjectId, query, limit) {
       isDeleted: { $ne: true }
     }).lean();
     
-    console.log(`🔍 [SEARCH DEBUG] Found ${friendships.length} friendships`);
-
-    console.log(`🔍 [SEARCH DEBUG] Found ${friendships.length} friendship records:`, 
-      friendships.map(f => ({ 
-        from: f.userId.toString(), 
-        to: f.friendUserId.toString(), 
-        status: f.status 
-      })));
-
     const friendshipMap = new Map();
     friendships.forEach(f => {
       // Friend model stores userId/friendUserId as strings
       const otherUserId = f.userId === userId 
         ? f.friendUserId 
         : f.userId;
-      console.log(`✅ [SEARCH DEBUG] Mapping ${otherUserId} -> status: ${f.status}`);
       friendshipMap.set(otherUserId, f.status);
     });
 
@@ -241,8 +229,6 @@ async function searchPeople(userId, currentObjectId, query, limit) {
     const results = await Promise.all(users.map(async (user) => {
       const userIdStr = user.userId;
       const status = friendshipMap.get(userIdStr);
-      
-      console.log(`👤 [SEARCH DEBUG] User: ${user.name} (${userIdStr}), Status: ${status || 'null'}`);
       
       // Count mutual friends using the helper function
       const mutualCount = await countMutualFriends(userId, userIdStr);
@@ -362,6 +348,7 @@ async function getSuggestions(userId, limit) {
     }).lean();
 
     const potentialFriendIds = new Set();
+    const blocked = await blockedWith(userId);
     friendsOfFriends.forEach(f => {
       const otherId = f.userId.toString();
       const friendId = f.friendUserId.toString();
@@ -375,7 +362,7 @@ async function getSuggestions(userId, limit) {
 
     // Get user details for suggestions by UUID userId
     const suggestedUsers = await User.find({
-      userId: { $in: Array.from(potentialFriendIds).slice(0, limit) }
+      userId: { $in: Array.from(potentialFriendIds).filter(id => !blocked.includes(id)).slice(0, limit) }
     })
     .select('name username profileImage userId')
     .lean();

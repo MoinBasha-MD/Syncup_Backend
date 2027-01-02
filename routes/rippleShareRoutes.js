@@ -90,25 +90,24 @@ const PAGE_CSS = `
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    background: #FAFAFF; color: #17142B; min-height: 100vh;
+    background: linear-gradient(#FBF3EF, #EFF1EA 40%, #E4E9DA); color: #1A1617; min-height: 100vh;
     display: flex; align-items: center; justify-content: center; padding: 24px;
   }
   .card {
-    max-width: 420px; width: 100%; background: #FFFFFF;
-    border: 1px solid #EDE9FE; border-radius: 24px; overflow: hidden;
-    box-shadow: 0 12px 40px rgba(109, 40, 217, 0.10);
+    max-width: 420px; width: 100%; background: #FFFFFF; border-radius: 28px; overflow: hidden;
+    box-shadow: 0 14px 40px rgba(42, 47, 32, 0.16);
   }
-  .cover { width: 100%; aspect-ratio: 16/10; object-fit: cover; display: block; background: #EDE9FE; }
-  .body { padding: 24px; }
-  .eyebrow { font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: #6B1E2E; margin-bottom: 8px; }
-  h1 { font-size: 22px; line-height: 1.25; margin-bottom: 6px; }
-  .place { font-size: 14px; color: #6B6685; margin-bottom: 20px; }
+  .cover { width: 100%; aspect-ratio: 16/10; object-fit: cover; display: block; background: #E3E6DC; }
+  .body { padding: 26px; }
+  .eyebrow { font-size: 14px; font-weight: 700; color: #86162F; margin-bottom: 8px; }
+  h1 { font-size: 23px; line-height: 1.25; margin-bottom: 8px; }
+  .place { font-size: 15px; line-height: 1.5; color: #63645C; margin-bottom: 14px; }
   .cta {
-    display: block; text-align: center; text-decoration: none;
-    background: linear-gradient(135deg, #6B1E2E, #6D28D9); color: #FFFFFF;
-    font-weight: 600; font-size: 16px; padding: 14px 20px; border-radius: 999px;
+    display: block; text-align: center; text-decoration: none; margin-top: 22px;
+    background: linear-gradient(135deg, #A8324A, #6E1229); color: #FFFFFF;
+    font-weight: 700; font-size: 16px; padding: 15px 20px; border-radius: 999px;
   }
-  .sub { font-size: 12px; color: #9B96B8; text-align: center; margin-top: 14px; }
+  .sub { font-size: 13px; line-height: 1.5; color: #63645C; text-align: center; margin-top: 14px; }
 `;
 
 const genericPage = (id) => `<!DOCTYPE html>
@@ -230,6 +229,6 @@ router.get('/:id/cover', async (req, res) => {
   }
 });
 
-router._internal = { escapeHtml, isShareable, shareImage, absoluteUrl };
+router._internal = { escapeHtml, isShareable, shareImage, absoluteUrl, PAGE_CSS };
 
 module.exports = router;

@@ -20,6 +20,9 @@ const notTaking = (res) => res.status(403).json({
   code: 'NOT_TAKING_MESSAGES',
 });
 
+/** The app's own id of a send, when it is usable. */
+const clientIdOf = (id) => (typeof id === 'string' && id.length > 0 && id.length <= 64 ? id : undefined);
+
 const sendMessage = async (req, res) => {
   try {
     const { 
@@ -48,7 +51,8 @@ const sendMessage = async (req, res) => {
       e2ee,             // Encrypted message payload
       broadcastRequestId,
       broadcastSenderId,
-      clientMessageId // the app's id for a text send; a retry with the same id returns the saved message
+      viaMaya,          // the same message goes to several people
+      clientMessageId // the app's id for this send; a retry with the same id returns the saved message
     } = req.body;
     const senderId = req.user.userId;
 
@@ -64,9 +68,7 @@ const sendMessage = async (req, res) => {
     }
     
     // A retried text send (the first request timed out after the server saved it) gets that message back, not a duplicate.
-    const clientId = typeof clientMessageId === 'string' && clientMessageId.length > 0 && clientMessageId.length <= 64
-      ? clientMessageId
-      : undefined;
+    const clientId = clientIdOf(clientMessageId);
     if (clientId && typeof receiverId === 'string' && !req.broadcastSend) {
       const saved = await Message.findOne({ senderId, receiverId, clientMessageId: clientId });
       if (saved) {
@@ -173,7 +175,7 @@ const sendMessage = async (req, res) => {
     const receiver = await User.findOne({
       userId: receiverId,
       ...(req.broadcastSend ? { 'accountStatus.state': { $nin: ['suspended', 'banned', 'deleted'] } } : {}),
-    }).select('_id userId name phoneNumber openToMessages').lean();
+    }).select('_id userId name phoneNumber openToMessages mayaStopped').lean();
     if (!receiver) {
       console.log('❌ Receiver not found in database');
       return res.status(404).json({
@@ -181,7 +183,7 @@ const sendMessage = async (req, res) => {
         message: 'Receiver not found'
       });
     }
-    if (!(await mayWrite(senderId, receiver))) return notTaking(res);
+    if (!(await mayWrite(senderId, receiver)) || (viaMaya === true && receiver.mayaStopped?.includes(senderId))) return notTaking(res);
 
     // Create new message
     const messageData = isE2eeV2(e2ee) ? {
@@ -214,6 +216,7 @@ const sendMessage = async (req, res) => {
       e2ee: e2ee || { enabled: false }
     };
     if (req.broadcastSend) messageData.broadcastRequestId = broadcastRequestId;
+    if (viaMaya === true) messageData.viaMaya = true;
     
     // E2EE Phase 2 - Log if message is encrypted
     if (e2ee && e2ee.enabled) {
@@ -306,6 +309,7 @@ const sendMessage = async (req, res) => {
         timerDuration: savedMessage.timerDuration,
         expiresAt: savedMessage.expiresAt,
         viewedBy: savedMessage.viewedBy || [],
+        viaMaya: savedMessage.viaMaya,
         // E2EE Phase 2 - Include encrypted payload
         e2ee: savedMessage.e2ee || { enabled: false }
       };
@@ -700,7 +704,7 @@ const getAllUnreadCounts = async (req, res) => {
   try {
     const userId = req.user.userId;
 
-    const counts = await Message.getAllUnreadCounts(userId);
+    const counts = await Message.getAllUnreadCounts(userId, req.query.maya === 'apart');
 
     res.status(200).json({
       success: true,
@@ -1413,6 +1417,11 @@ const sendVoiceMessage = async (req, res) => {
       });
     }
 
+    // The same as for texts: a second try gets the saved message back, not a duplicate.
+    const clientId = clientIdOf(req.body.clientMessageId);
+    const saved = clientId && typeof receiverId === 'string' && await Message.findOne({ senderId, receiverId, clientMessageId: clientId });
+    if (saved) return res.status(200).json({ success: true, data: saved, message: 'Voice message sent successfully' });
+
     // E2EE v2: validate the sealed envelope; when enforced, plaintext DMs are rejected
     if (isE2eeV2(e2ee)) {
       const envelopeError = validateDmEnvelope(e2ee, senderId, receiverId);
@@ -1465,6 +1474,8 @@ const sendVoiceMessage = async (req, res) => {
       encryptionData: encrypted ? encryptionData : undefined,
       timestamp: new Date()
     };
+
+    if (clientId) messageData.clientMessageId = clientId;
 
     // Timer and ghost fields from the app (plaintext metadata; same contract as the text send).
     const voiceTimerMs = Number(req.body.timerDuration);
@@ -1898,7 +1909,9 @@ const getConversations = async (req, res) => {
         $match: {
           $or: [{ senderId: userId }, { receiverId: userId }],
           deletedFor: { $ne: userId },
-          expiresAt: { $not: { $lte: new Date() } } // expired timer messages wait for the hourly purge
+          expiresAt: { $not: { $lte: new Date() } }, // expired timer messages wait for the hourly purge
+          // An app that shows them in Maya asks for the chats without them. An older one has no such place and gets everything.
+          ...(req.query.maya === 'apart' ? { viaMaya: { $ne: true } } : {})
         }
       },
       { $sort: { timestamp: -1 } },
@@ -1997,6 +2010,46 @@ const getConversations = async (req, res) => {
   }
 };
 
+// GET /api/chat/maya: what was sent to me and others at once, newest first, and who sent it
+const getMayaLetters = async (req, res) => {
+  try {
+    const me = req.user.userId;
+    const messages = await Message.find({
+      receiverId: me, viaMaya: true, deletedFor: { $ne: me }, expiresAt: { $not: { $lte: new Date() } },
+    }).sort({ timestamp: -1 }).limit(200).lean();
+    const ids = [...new Set(messages.map((message) => message.senderId))];
+    const [people, friends, mine] = await Promise.all([
+      User.find({ userId: { $in: ids } }).select('userId name username profileImage').lean(),
+      Friend.find({ userId: me, friendUserId: { $in: ids }, status: 'accepted', isDeleted: false }).select('friendUserId').lean(),
+      User.findOne({ userId: me }).select('mayaStopped').lean(),
+    ]);
+    const known = new Set(friends.map((friend) => friend.friendUserId));
+    const senders = people.map(({ userId, name, username, profileImage }) => ({ userId, name, username, profileImage, friend: known.has(userId) }));
+    res.json({ success: true, data: { messages, senders, stopped: mine?.mayaStopped || [] } });
+  } catch (error) {
+    console.error('❌ [MAYA] Could not load the letters:', LogSanitizer.sanitizeError(error));
+    res.status(500).json({ success: false, message: 'Failed to load' });
+  }
+};
+
+// PUT /api/chat/maya/stop/:userId  body: { stop: boolean }: no more messages to many from this person
+const setMayaStop = async (req, res) => {
+  try {
+    const me = req.user.userId;
+    const { userId } = req.params;
+    const stop = req.body?.stop === true;
+    // Only somebody who has written this way, so the list stays as short as it can be.
+    if (stop && !(await Message.exists({ receiverId: me, senderId: userId, viaMaya: true }))) {
+      return res.status(404).json({ success: false, message: 'Nothing to stop' });
+    }
+    await User.updateOne({ userId: me }, stop ? { $addToSet: { mayaStopped: userId } } : { $pull: { mayaStopped: userId } });
+    return res.json({ success: true });
+  } catch (error) {
+    console.error('❌ [MAYA] Could not change who may write:', LogSanitizer.sanitizeError(error));
+    return res.status(500).json({ success: false, message: 'Failed to save' });
+  }
+};
+
 // PUT /api/chat/mute/:contactId  body: { muted: boolean }
 const setChatMute = async (req, res) => {
   try {
@@ -2046,6 +2099,8 @@ module.exports = {
   findWritable,
   sendMessage,
   getConversations,
+  getMayaLetters,
+  setMayaStop,
   getChatHistory,
   setChatMute,
   getChatMutes,

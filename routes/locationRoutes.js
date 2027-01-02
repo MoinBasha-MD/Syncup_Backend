@@ -225,11 +225,4 @@ router.get('/nearby-friends', protect, locationController.getNearbyFriends);
  */
 router.get('/all-friends', protect, locationController.getAllFriendsLocations);
 
-/**
- * @route   GET /api/location/friend/:friendId
- * @desc    Get specific friend's location
- * @access  Private
- */
-router.get('/friend/:friendId', protect, locationController.getFriendLocation);
-
 module.exports = router;

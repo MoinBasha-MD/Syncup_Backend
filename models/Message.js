@@ -20,6 +20,10 @@ const messageSchema = new mongoose.Schema({
   broadcastRequestId: {
     type: String
   },
+  // The same message went to several people at once. It waits in the receiver's Maya and not between their chats.
+  viaMaya: {
+    type: Boolean
+  },
   message: {
     type: String,
     required: function() { return this.e2ee?.v !== 2; }
@@ -382,11 +386,9 @@ messageSchema.index(
   { unique: true, name: 'chat_broadcast_idempotency', partialFilterExpression: { broadcastRequestId: { $type: 'string' } } }
 );
 messageSchema.index({ receiverId: 1, senderId: 1, timestamp: -1 });
+messageSchema.index({ receiverId: 1, timestamp: -1 }, { name: 'maya_letters', partialFilterExpression: { viaMaya: true } });
 messageSchema.index({ senderId: 1, receiverId: 1, clientMessageId: 1 }, { partialFilterExpression: { clientMessageId: { $exists: true } } }); // Looked up on every text send
 messageSchema.index({ receiverId: 1, status: 1 });
-// Search optimization indexes
-messageSchema.index({ searchText: 'text' });
-messageSchema.index({ senderId: 1, receiverId: 1, searchText: 'text' });
 
 // Pre-save middleware to generate search text and message preview
 messageSchema.pre('save', function(next) {
@@ -475,13 +477,14 @@ messageSchema.statics.getUnreadCount = async function(senderId, receiverId) {
 };
 
 // Static method to get all unread counts for a user
-messageSchema.statics.getAllUnreadCounts = async function(userId) {
+messageSchema.statics.getAllUnreadCounts = async function(userId, withoutMaya = false) {
   const pipeline = [
     {
       $match: {
         receiverId: userId,
         status: { $ne: 'read' },
-        expiresAt: { $not: { $lte: new Date() } }
+        expiresAt: { $not: { $lte: new Date() } },
+        ...(withoutMaya ? { viaMaya: { $ne: true } } : {})
       }
     },
     {

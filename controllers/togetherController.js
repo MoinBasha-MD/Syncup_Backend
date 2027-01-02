@@ -1,5 +1,6 @@
 const asyncHandler = require('express-async-handler');
 const Friend = require('../models/Friend');
+const IntentNotification = require('../models/IntentNotification');
 const StatusPrivacy = require('../models/statusPrivacyModel');
 const User = require('../models/userModel');
 const readableStatus = require('../utils/readableStatus');
@@ -41,6 +42,10 @@ const joinStatus = asyncHandler(async (req, res) => {
     await me.save();
     await User.updateMany({ userId: { $in: members } }, { $addToSet: { statusTogether: me.userId } });
     await recordStatus({ user: me, label: status.mainStatus, start: now, end: status.mainEndTime });
+    // For their activity page. Nothing to answer, so it never counts as waiting; and joining works without it.
+    await IntentNotification.insertMany(members.map(toUserId => ({
+      fromUserId: me.userId, toUserId, intentType: 'joined', status: 'acknowledged', acknowledgedAt: now, expiresAt: status.mainEndTime,
+    }))).catch(error => console.error('Could not note who joined:', error.message));
     socketManager.broadcastStatusUpdate(me);
     members.forEach((userId) => {
       socketManager.broadcastStatusUpdate(userId);

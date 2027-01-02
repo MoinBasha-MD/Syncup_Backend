@@ -10,6 +10,7 @@ const meetupController = require('../controllers/meetupController');
 
 // Specific paths before /:id
 router.get('/mine', protect, meetupController.listMyMeetups);
+router.get('/join/:inviteToken', protect, meetupController.getInvitation);
 router.post('/join/:inviteToken', protect, meetupController.joinByToken);
 
 router.post('/', protect, meetupController.createMeetup);

@@ -705,6 +705,7 @@ app.use('/api/ripples', apiLimiter, require('./routes/rippleRoutes')); // Open N
 
 // Public Ripple share landing — unfurlable /r/:id pages, no auth.
 app.use('/r', apiLimiter, require('./routes/rippleShareRoutes'));
+app.use('/m', apiLimiter, require('./routes/meetupShareRoutes')); // the same for an invitation to a meetup
 
 app.use('/agent-dashboard', agentDashboardRoutes); // Agent visualization dashboard
 

@@ -74,6 +74,8 @@ const blockUser = asyncHandler(async (req, res) => {
       { arrayFilters: [{ 'share.friendId': String(to._id) }] },
     )));
 
+    await require('./meetupController').partAfterBlock(blockerId, targetUserId);
+
     // Neither may see the other's status from here on, and what they already have is cleared.
     const { refreshStatusAudience } = require('../socketManager');
     refreshStatusAudience(blocker);

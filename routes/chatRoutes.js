@@ -26,6 +26,8 @@ const {
   broadcastRecipients,
   findWritable,
   getConversations,
+  getMayaLetters,
+  setMayaStop,
   getChatHistory,
   markMessagesAsRead,
   getUnreadCount,
@@ -60,6 +62,8 @@ router.post('/broadcast/send', broadcastLimiter, sendBroadcastMessage);
 router.get('/reach/:username', reachLimiter, findWritable);
 
 router.get('/conversations', getConversations);
+router.get('/maya', getMayaLetters);
+router.put('/maya/stop/:userId', setMayaStop);
 
 // Get chat history with a specific contact
 router.get('/history/:contactId', getChatHistory);

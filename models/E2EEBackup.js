@@ -37,7 +37,8 @@ const e2eeBackupSchema = new mongoose.Schema(
       required: true,
     },
   },
-  { timestamps: true },
+  // `createdAt` is when the phone made the backup. Managed by Mongoose it would keep the date of the very first one.
+  { timestamps: { createdAt: false, updatedAt: true } },
 );
 
 module.exports = mongoose.model('E2EEBackup', e2eeBackupSchema);

@@ -2375,22 +2375,17 @@ const initializeSocketIO = (server) => {
           return;
         }
         
-        // Update user's location in database
-        const user = await User.findById(socket.user.id);
+        const user = await User.findById(socket.user.id).select('_id profileImage');
         if (!user) {
           console.error(`❌ [LOCATION] User not found: ${userId}`);
           return;
         }
-        
-        // Store location data
-        user.currentLocation = {
-          latitude,
-          longitude,
-          timestamp: timestamp || Date.now(),
-          lastUpdated: new Date()
-        };
-        
-        await user.save();
+        // Whoever shares with nobody right now is not remembered either, whatever the phone sends.
+        const settings = await LocationSettings.findOne({ userId: user._id });
+        const sharingWith = settings ? settings.runningShares() : [];
+        if (!sharingWith.length && !(await require('./models/Meetup').exists(require('./models/Meetup').sharedBy(userId)))) return;
+        await User.updateOne({ _id: user._id }, { $set: { currentLocation: { latitude, longitude, timestamp: timestamp || Date.now(), lastUpdated: new Date() } } });
+
         // PHASE 1 FIX #2: Targeted broadcasting - only to active sharing recipients
         const locationUpdateData = {
           userId: userId,
@@ -2405,8 +2400,6 @@ const initializeSocketIO = (server) => {
         // Only people with a share that is still running get the position, whatever list the phone sends.
         const asked = Array.isArray(recipientIds) ? recipientIds.filter(id => typeof id === 'string') : [];
         if (asked.length > 0) {
-          const settings = await LocationSettings.findOne({ userId: user._id });
-          const sharingWith = settings ? settings.runningShares() : [];
           const recipients = sharingWith.length
             ? await User.find({ _id: { $in: sharingWith }, userId: { $in: asked.slice(0, 500) } }).select('userId').lean()
             : [];
@@ -2530,17 +2523,10 @@ const initializeSocketIO = (server) => {
                 // Fan out to everyone tracking (accepted + arrived), sender included —
                 // the client ignores its own userId.
                 meetup.trackedUserIds().forEach(memberId => {
-                  const memberSocket = userSockets.get(memberId);
-                  if (memberSocket) {
+                  connectedSockets(memberId).forEach(memberSocket => {
                     memberSocket.emit('meetup:location', meetupLocationData);
-                    if (justArrived) {
-                      memberSocket.emit('meetup:arrived', {
-                        meetupId: meetup._id.toString(),
-                        userId,
-                        userName
-                      });
-                    }
-                  }
+                    if (justArrived) memberSocket.emit('meetup:arrived', { meetupId: meetup._id.toString(), userId, userName });
+                  });
                 });
 
                 console.log(`📡 [MEETUP] ${userName}'s location fanned out to ${meetup.trackedUserIds().length} participant(s) of ${meetupId}${justArrived ? ' (arrived)' : ''}`);

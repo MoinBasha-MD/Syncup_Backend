@@ -154,7 +154,7 @@ class FCMNotificationService {
       const message = {
         notification: {
           title: messageData.senderName || 'New Message',
-          body: 'New message' // Always show "New message" for privacy
+          body: messageData.viaMaya ? 'Sent to several people' : 'New message' // never the text, for privacy
         },
         data: {
           type: 'chat_message',
@@ -164,6 +164,7 @@ class FCMNotificationService {
           senderProfileImage: String(withMediaToken(messageData.senderProfileImage || '', userId) || ''),
           messageId: String(messageData.messageId || ''),
           chatId: String(messageData.senderId || ''),
+          ...(messageData.viaMaya ? { viaMaya: 'true' } : {}),
           timestamp: new Date().toISOString()
         },
         tokens: tokens,
@@ -171,11 +172,11 @@ class FCMNotificationService {
           priority: 'high',
           ttl: 7 * 24 * 60 * 60 * 1000, // a week: a phone that was off still hears about its messages
           notification: {
-            // Must match the channel the app creates; an unknown id makes
-            // Android drop the notification.
-            channelId: 'syncup-chat-channel',
-            sound: 'mess_tone', // Custom notification sound
-            priority: 'high',
+            // Must match a channel the app creates. Maya's has no sound; an app
+            // without it falls back to the chat channel (AndroidManifest.xml).
+            channelId: messageData.viaMaya ? 'syncup-maya-channel' : 'syncup-chat-channel',
+            ...(messageData.viaMaya ? {} : { sound: 'mess_tone' }), // Custom notification sound
+            priority: messageData.viaMaya ? 'low' : 'high',
             defaultSound: false,
             defaultVibrateTimings: false,
             defaultLightSettings: false,

@@ -81,10 +81,11 @@ const registerDevice = async (req, res) => {
     }
 
     if (!existing) {
-      const activeCount = await E2EEDevice.countDocuments({ userId, revokedAt: null });
-      if (activeCount >= MAX_ACTIVE_DEVICES) {
-        return res.status(409).json({ success: false, message: 'Device limit reached', code: 'DEVICE_LIMIT' });
-      }
+      // There is no page with somebody's phones, so nobody could make room by hand, and a refusal left the newest phone, the one in
+      // use, without messages. The one not seen for the longest time goes; if it is still in use, it registers again when it starts.
+      const active = await E2EEDevice.find({ userId, revokedAt: null }).sort({ lastSeenAt: -1 }).select('_id').lean();
+      const surplus = active.slice(MAX_ACTIVE_DEVICES - 1);
+      if (surplus.length) await E2EEDevice.deleteMany({ _id: { $in: surplus.map((device) => device._id) } });
     }
 
     const device = await E2EEDevice.findOneAndUpdate(

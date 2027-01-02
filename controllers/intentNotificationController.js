@@ -298,13 +298,14 @@ exports.replyToKnock = async (req, res) => {
 /**
  * The activity page: what people sent me lately, and the answers to my knocks.
  * GET /api/intent-notifications/recent
+ * `?joins=1` also tells who joined a status of mine. Apps from before 2026-12-26 don't ask and wouldn't know what it is.
  */
 exports.getRecent = async (req, res) => {
   try {
     const me = req.user.userId;
     const rows = await IntentNotification.find({
       createdAt: { $gt: new Date(Date.now() - RECENT_DAYS * DAY_MS) },
-      $or: [{ toUserId: me, intentType: { $ne: 'free' } }, { fromUserId: me, intentType: 'call', reply: { $ne: null } }],
+      $or: [{ toUserId: me, intentType: { $nin: req.query?.joins === '1' ? ['free'] : ['free', 'joined'] } }, { fromUserId: me, intentType: 'call', reply: { $ne: null } }],
     }).sort({ createdAt: -1 }).limit(100).lean();
     const otherOf = (row) => (row.toUserId === me ? row.fromUserId : row.toUserId);
     const people = await User.find({ userId: { $in: rows.map(otherOf) } }).select('userId name profileImage').lean();

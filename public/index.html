@@ -5,17 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>crackman.in — Syncup API</title>
 <meta name="description" content="Syncup backend service — the engine behind the Syncup app.">
-<meta property="og:title" content="crackmind.in — Syncup API">
+<meta property="og:title" content="crackman.in — Syncup API">
 <meta property="og:description" content="The engine behind the Syncup app.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' fill='none' stroke-width='11'%3E%3Crect width='100' height='100' rx='23' fill='%236E1229'/%3E%3Cg transform='translate(12 12) scale(.76)' stroke-width='14.5'%3E%3Cpath d='M66.383 24.823A20 16 0 1 0 50 50' stroke='%23fff'/%3E%3Ccircle cx='66.383' cy='24.823' r='9' fill='%23fff'/%3E%3Cpath d='M50 50A20 16 0 1 1 33.617 75.177' stroke='%23FFB11B'/%3E%3Ccircle cx='33.617' cy='75.177' r='9' fill='%23FFB11B'/%3E%3C/g%3E%3C/svg%3E">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   :root {
-    --brand-1: #8B5CF6;
-    --brand-2: #6D28D9;
-    --ink: #17142B;
-    --muted: #6B6685;
-    --line: #EDE9FE;
-    --bg: #FAFAFF;
+    --brand-1: #86162F;
+    --brand-2: #6E1229;
+    --ink: #1A1617;
+    --muted: #63645C;
+    --line: #E3E6DC;
+    --bg: #EFF1EA;
     --ok: #16A34A;
     --bad: #DC2626;
   }
@@ -29,7 +30,7 @@
     width: 88px; height: 88px; margin: 0 auto 22px; border-radius: 26px;
     background: linear-gradient(135deg, var(--brand-1), var(--brand-2));
     display: flex; align-items: center; justify-content: center;
-    box-shadow: 0 14px 40px rgba(109, 40, 217, 0.25);
+    box-shadow: 0 14px 40px rgba(110, 18, 41, 0.25);
   }
   h1 { font-size: 30px; line-height: 1.2; letter-spacing: -0.02em; }
   h1 .domain { color: var(--brand-2); }
@@ -38,7 +39,7 @@
   .status-card {
     background: #FFFFFF; border: 1px solid var(--line); border-radius: 20px;
     padding: 20px 22px; text-align: left;
-    box-shadow: 0 12px 40px rgba(109, 40, 217, 0.08);
+    box-shadow: 0 12px 40px rgba(110, 18, 41, 0.08);
   }
   .status-head {
     display: flex; align-items: center; justify-content: space-between;
@@ -54,7 +55,7 @@
   .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
   .row {
     display: flex; justify-content: space-between; padding: 9px 0;
-    border-top: 1px solid #F4F1FE; font-size: 14px;
+    border-top: 1px solid #F1F2EC; font-size: 14px;
   }
   .row:first-of-type { border-top: none; }
   .row .k { color: var(--muted); font-weight: 500; }
@@ -64,9 +65,9 @@
 
   .join-card {
     margin-top: 16px; padding: 20px 22px; border-radius: 20px; text-align: center;
-    background: linear-gradient(135deg, #F5F3FF 0%, #FFFFFF 65%);
+    background: linear-gradient(135deg, #FFF6E0 0%, #FFFFFF 65%);
     border: 1px solid var(--line);
-    box-shadow: 0 12px 40px rgba(109, 40, 217, 0.08);
+    box-shadow: 0 12px 40px rgba(110, 18, 41, 0.08);
   }
   .join-label {
     font-size: 11px; font-weight: 700; letter-spacing: .12em;
@@ -116,7 +117,7 @@
   }
   .joined-input:focus {
     outline: none; border-color: var(--brand-1);
-    box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.18);
+    box-shadow: 0 0 0 3px rgba(110, 18, 41, 0.16);
   }
   .joined-error { margin-top: 10px; font-size: 13px; color: var(--bad); }
   .joined-submit {
@@ -131,7 +132,7 @@
   }
   .joined-person {
     display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
-    padding: 10px 2px; border-bottom: 1px solid #F4F1FE;
+    padding: 10px 2px; border-bottom: 1px solid #F1F2EC;
   }
   .joined-person-main { min-width: 0; }
   .joined-person-name { display: block; font-size: 14px; font-weight: 600; }
@@ -145,22 +146,22 @@
     background: #FFFFFF; color: var(--brand-2);
     transition: transform .15s ease, box-shadow .15s ease;
   }
-  .links a:hover { transform: translateY(-1px); box-shadow: 0 8px 24px rgba(109, 40, 217, 0.12); }
+  .links a:hover { transform: translateY(-1px); box-shadow: 0 8px 24px rgba(110, 18, 41, 0.12); }
   .links a.primary {
     background: linear-gradient(135deg, var(--brand-1), var(--brand-2));
     color: #FFF; border-color: transparent;
   }
 
-  footer { margin-top: 26px; font-size: 12px; color: #9B96B8; }
+  footer { margin-top: 26px; font-size: 12px; color: #7C7E73; }
   footer b { color: var(--brand-2); }
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="logo" aria-hidden="true">
-    <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round">
-      <path d="M17 3.5a4 4 0 1 1-3.6 5.72L9.6 10.9a4 4 0 0 1 0 2.2l3.8 1.68A4 4 0 1 1 12.6 17"/>
-      <circle cx="17" cy="7.5" r="4" fill="none"/>
+    <svg width="70" height="70" viewBox="0 0 100 100" fill="none" stroke-width="14.5">
+      <path d="M66.383 24.823 A20 16 0 1 0 50 50" stroke="#FFFFFF"/><circle cx="66.383" cy="24.823" r="9" fill="#FFFFFF"/>
+      <path d="M50 50 A20 16 0 1 1 33.617 75.177" stroke="#FFB11B"/><circle cx="33.617" cy="75.177" r="9" fill="#FFB11B"/>
     </svg>
   </div>
 
@@ -182,7 +183,7 @@
   <div class="join-card">
     <div class="join-label">Syncup launch</div>
     <button type="button" class="join-count" id="joinCountBtn" aria-haspopup="dialog" title="View joined people">
-      <span id="joinCount">—</span> <span class="heart">💜</span>
+      <span id="joinCount">—</span> <span class="heart">💛</span>
     </button>
     <div class="join-sub" id="joinSub">people in sync</div>
     <div class="join-cta"><a href="https://crackman.in">Join them at crackman.in →</a></div>

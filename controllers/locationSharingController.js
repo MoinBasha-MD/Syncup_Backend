@@ -1,4 +1,5 @@
 const LocationSettings = require('../models/LocationSettings');
+const { forgetPlace, removeShareMessages } = require('../services/forgetPlace');
 const User = require('../models/userModel');
 const Message = require('../models/Message');
 
@@ -17,46 +18,6 @@ const formatDurationLabel = (minutes) => {
   }
 
   return `${hours}h ${remainingMinutes}m`;
-};
-
-/**
- * PHASE 1 FIX #2: Get active location sharing sessions
- */
-exports.getActiveSessions = async (req, res) => {
-  try {
-    const userId = req.user._id;
-    
-    const settings = await LocationSettings.findOne({ userId })
-      .populate('activeSessions.friendId', 'userId name profileImage');
-    
-    if (!settings) {
-      return res.json({
-        success: true,
-        sessions: []
-      });
-    }
-    
-    // Filter only active sessions that haven't expired
-    const now = new Date();
-    const activeSessions = settings.activeSessions.filter(session => 
-      session.isActive && new Date(session.expiresAt) > now
-    );
-    
-    console.log(`✅ [LOCATION SHARING] Found ${activeSessions.length} active session(s) for user ${req.user.userId}`);
-    
-    res.json({
-      success: true,
-      sessions: activeSessions
-    });
-    
-  } catch (error) {
-    console.error('❌ [LOCATION SHARING] Error getting active sessions:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Error getting active sessions',
-      error: error.message
-    });
-  }
 };
 
 /**
@@ -146,7 +107,7 @@ exports.startSession = async (req, res) => {
   try {
     const userId = req.user.userId; // Use userId field, NOT _id (MongoDB ObjectId)
     const userObjectId = req.user._id; // MongoDB ObjectId for database queries
-    const { friendId, duration } = req.body; // duration in minutes (15-480, 15 minute increments)
+    const { friendId, duration, latitude, longitude } = req.body; // duration in minutes (15-480, 15 minute increments)
     
     console.log('🔍 [LOCATION SHARING] User IDs:', {
       userId: userId,
@@ -186,9 +147,9 @@ exports.startSession = async (req, res) => {
       });
     }
     
-    // Check if they are friends using the Friend model
+    // Friends, and neither of them blocked the other
     const Friend = require('../models/Friend');
-    const areFriends = await Friend.areFriends(userId, friendId);
+    const areFriends = await Friend.areConnected(userId, friendId);
     
     if (!areFriends) {
       console.log('⚠️ [LOCATION SHARING] Not friends:', { 
@@ -220,6 +181,13 @@ exports.startSession = async (req, res) => {
       friendObjectId: friendObjectId.toString()
     });
     
+    // Where they are right now. Without it somebody who never shared before had no position here, and then the friend got no
+    // message and no notice at all; everybody else got the place of their last share.
+    if (Number.isFinite(latitude) && Number.isFinite(longitude) && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) {
+      user.currentLocation = { latitude, longitude, timestamp: Date.now(), lastUpdated: new Date() };
+      await User.updateOne({ _id: userObjectId }, { $set: { currentLocation: user.currentLocation } });
+    }
+    
     // Use userObjectId for database queries (LocationSettings expects ObjectId)
     let settings = await LocationSettings.findOne({ userId: userObjectId });
     
@@ -250,20 +218,7 @@ exports.startSession = async (req, res) => {
         const expiresAt = new Date(Date.now() + durationMinutes * 60 * 1000);
         const durationLabel = formatDurationLabel(durationMinutes);
 
-        // CRITICAL FIX: Delete old location messages from this sender to this receiver
-        // This prevents duplicate location shares in the UI
-        try {
-          const deleteResult = await Message.deleteMany({
-            senderId: userId,
-            receiverId: friendId,
-            messageType: 'location',
-            'locationData.isLiveLocation': true
-          });
-          console.log(`🧹 [LOCATION SHARING] Deleted ${deleteResult.deletedCount} old location message(s) from ${userId} to ${friendId}`);
-        } catch (deleteError) {
-          console.error('⚠️ [LOCATION SHARING] Error deleting old messages:', deleteError);
-          // Continue anyway - don't fail if cleanup fails
-        }
+        await removeShareMessages(userId, friendId); // one at a time
 
         // Create location message
         createdLocationMessage = await Message.create({
@@ -399,47 +354,15 @@ exports.stopSession = async (req, res) => {
     }
     
     await settings.stopSession(friendUser._id);
+    await forgetPlace([req.user.userId]);
     
     console.log(`✅ [LOCATION SHARING] Stopped session: ${userId} → ${friendId}`);
     
-    // CRITICAL FIX: Delete location messages when stopping
-    try {
-      const deleteResult = await Message.deleteMany({
-        senderId: req.user.userId,
-        receiverId: friendId,
-        messageType: 'location',
-        'locationData.isLiveLocation': true
-      });
-      console.log(`🧹 [LOCATION SHARING] Deleted ${deleteResult.deletedCount} location message(s) when stopping`);
-    } catch (deleteError) {
-      console.error('⚠️ [LOCATION SHARING] Error deleting messages on stop:', deleteError);
-      // Continue anyway
-    }
-    
-    // Notify the friend via WebSocket that location sharing stopped
-    try {
-      const io = req.app.get('io');
-      const userSockets = req.app.get('userSockets');
-      
-      if (io && userSockets) {
-        // userSockets is a Map<userId, socketObject>
-        const friendSocket = userSockets.get(friendId);
-        if (friendSocket) {
-          friendSocket.emit('location_sharing_stopped', {
-            userId: req.user.userId,
-            userName: req.user.name,
-            timestamp: new Date().toISOString()
-          });
-          console.log(`✅ [LOCATION SHARING] Notified ${friendId} that sharing stopped`);
-        } else {
-          console.log(`⚠️ [LOCATION SHARING] Friend ${friendId} not connected to receive stop notification`);
-        }
-      }
-    } catch (socketError) {
-      console.error('❌ [LOCATION SHARING] Error notifying friend:', socketError);
-      // Don't fail the request if socket notification fails
-    }
-    
+    await removeShareMessages(req.user.userId, friendId);
+
+    // Their map takes the mark away at once. (Looked up here: socketManager loads this file's models too.)
+    require('../socketManager').broadcastToUser(friendId, 'location_sharing_stopped', { userId: req.user.userId, userName: req.user.name });
+
     res.json({
       success: true,
       message: 'Stopped sharing location',
@@ -457,40 +380,23 @@ exports.stopSession = async (req, res) => {
 };
 
 /**
- * Get all active sharing sessions
+ * My running shares, each with the person behind it. `friendId` is a plain text field in the database, so populate() finds nobody:
+ * the app used to get bare ids, showed no names, and its Stop button had nobody to stop.
  */
 exports.getActiveSessions = async (req, res) => {
   try {
-    const userId = req.user._id;
-    
-    const settings = await LocationSettings.findOne({ userId })
-      .populate('activeSessions.friendId', 'userId name profileImage');
-    
-    if (!settings) {
-      return res.json({
-        success: true,
-        sessions: []
-      });
-    }
-    
-    // Cleanup expired and return active
-    await settings.cleanupExpiredSessions();
-    
-    const activeSessions = settings.activeSessions.filter(s => s.isActive);
-    
-    res.json({
-      success: true,
-      count: activeSessions.length,
-      sessions: activeSessions
-    });
-    
+    const settings = await LocationSettings.findOne({ userId: req.user._id });
+    if (settings) await settings.cleanupExpiredSessions();
+    const running = settings?.activeSessions || [];
+    const friends = await User.find({ _id: { $in: running.map((session) => session.friendId) } }).select('userId name profileImage');
+    const people = new Map(friends.map((friend) => [String(friend._id), friend]));
+    const sessions = running
+      .filter((session) => people.has(session.friendId))
+      .map((session) => ({ ...session.toObject(), friendId: people.get(session.friendId) }));
+    res.json({ success: true, count: sessions.length, sessions });
   } catch (error) {
     console.error('❌ [LOCATION SHARING] Error getting sessions:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Error getting active sessions',
-      error: error.message
-    });
+    res.status(500).json({ success: false, message: 'Error getting active sessions', error: error.message });
   }
 };
 

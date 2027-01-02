@@ -294,6 +294,12 @@ const userSchema = mongoose.Schema(
       default: false
     },
     // "Messages from anyone": people who are not friends or contacts may write too (services/whoMayWrite.js)
+    // Whose messages to many people this person no longer wants (Maya). They can still write to them personally.
+    mayaStopped: {
+      type: [String],
+      default: undefined,
+      select: false
+    },
     openToMessages: {
       type: Boolean,
       default: false

@@ -8,6 +8,7 @@
  */
 
 const Meetup = require('../models/Meetup');
+const { forgetPlace } = require('./forgetPlace');
 const getSocketManager = () => require('../socketManager');
 
 async function expireDueMeetups(now = new Date()) {
@@ -22,11 +23,12 @@ async function expireDueMeetups(now = new Date()) {
     // Guard on status so a concurrent host 'end' can't double-notify.
     const res = await Meetup.updateOne(
       { _id: m._id, status: 'active' },
-      { $set: { status: 'ended', endedAt: now } },
+      { $set: { status: 'ended', endedAt: now }, $unset: { 'participants.$[].lastLocation': '' } },
     );
     if (!res.modifiedCount) continue;
 
     ended += 1;
+    await forgetPlace(m.participants.map((p) => p.userId));
     try {
       const { broadcastToUser } = getSocketManager();
       (m.participants || []).forEach((p) => {

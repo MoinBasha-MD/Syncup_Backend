@@ -94,6 +94,11 @@ meetupSchema.methods.trackedUserIds = function () {
     .map(p => p.userId);
 };
 
+/** The running meetups in which this person shares their position. */
+meetupSchema.statics.sharedBy = (userId) => ({
+  status: 'active', expiresAt: { $gt: new Date() }, participants: { $elemMatch: { userId, status: { $in: ['accepted', 'arrived'] } } }
+});
+
 const Meetup = mongoose.model('Meetup', meetupSchema);
 
 module.exports = Meetup;
